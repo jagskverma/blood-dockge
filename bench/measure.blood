@@ -1,0 +1,181 @@
+namespace checks
+
+fn cmd(program:str,args:Vec<str>) -> std.sys.Command {
+    let c=std.sys.command(program)
+    for a in args { std.sys.arg(mut c,a) }
+    c
+}
+fn spawn(c:std.sys.Command) -> std.sys.IoChild needs {std.sys.Process} fails {std.sys.IoError} {
+    std.sys.spawn_io(c,std.sys.SpawnOptions {stdin:.Pipe,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true})?
+}
+fn recv(mut child:std.sys.IoChild) -> str needs {std.sys.Process} fails {std.sys.IoError,std.Malformed} {
+    let buf=std.bytes.Bytes.new()
+    loop {
+        if child.read_stdout_within(mut buf,90000000000)?==0 { return "EOF" }
+        let s=buf.to_str()?
+        if s.ends_with("\n") { return s.trim() }
+    }
+}
+fn ask(mut child:std.sys.IoChild,op:str) -> str needs {std.sys.Process} fails {std.sys.IoError,std.Malformed} {
+    child.write_all("$op\n")?
+    recv(mut child)?
+}
+fn num(s:str) -> u64 { (try std.num.parse_u64(s)).ok() ?? 0 }
+fn sample(root:str,vm:Vec<str>) -> str needs {std.sys.Process} fails {std.sys.IoError} {
+    let ps=std.sys.Process.run_status(cmd("/bin/ps",["-axo","pid=,ppid=,rss="]))?
+    let vmrss=0u64
+    let app=0u64
+    let main=0u64
+    let tree=Set.new<str>()
+    let _=tree.insert(root.clone())
+    for row in ps.stdout.lines() {
+        let fields:Vec<str>=[]
+        for part in row.split(" ") { if part!="" { fields.push(part.clone()) } }
+        if fields.len()!=3 { continue }
+        let rss=num(fields[2])
+        if vm.contains(fields[0]) { vmrss+=rss }
+        if fields[0]==root { main=rss }
+        if tree.contains(fields[1]) { let _=tree.insert(fields[0].clone()) }
+        if tree.contains(fields[0]) { app+=rss }
+    }
+    "$main\t$app\t$vmrss"
+}
+fn watch(root:str) needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let vm=std.sys.Fs.read_text(".lab/vmpids")?.trim().split(" ")
+    loop {
+        let t=std.sys.Clock.now()
+        let row=sample(root,vm)?
+        std.sys.Stdio.write_out("$t\t$row\n")?
+        std.sys.Clock.sleep(std.time.millis(12))
+    }
+}
+fn row(id:str,op:str,start:u64,outcome:str) needs {std.sys.Stdio,std.sys.Clock} fails {std.sys.IoError} {
+    let end=std.sys.Clock.now()
+    std.sys.Stdio.write_out("$id\t$op\t$start\t$end\t${(end-start)/1000}\t$outcome\n")?
+}
+fn observe(id:str,root:str) -> std.sys.IoChild needs {std.sys.Process} fails {std.sys.IoError} {
+    std.sys.spawn_io(cmd("build/checks",["watch",root.clone()]),std.sys.SpawnOptions {stdin:.Null,stdout:.File {path:"results/$id.rss"},stderr:.Inherit,own_group:true,reset_sigpipe:true})?
+}
+fn round(id:str,kind:str) -> u8 needs {std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let ref=kind=="ref"
+    let bridge=spawn(cmd("node",["bench/wire.mjs",kind.clone()]))?
+    defer bridge.abort()
+    if ask(mut bridge,"hello")?!="ready" { return 3 }
+    let start=std.sys.Clock.now()
+    let c=if ref { cmd("/opt/homebrew/bin/docker",["--context","colima-quay","start","ql-reference"]) } else { cmd("build/quayline",["serve",".lab/stacks"]) }
+    let server=spawn(c)?
+    defer server.abort()
+    let watcher=observe(id,"${server.pid()}")?
+    defer watcher.abort()
+    let line=recv(mut server)?
+    if ref && line!="ql-reference" { return 4 }
+    if !ref {
+        if !line.starts_with("http://127.0.0.1:49371/#") { return 5 }
+        std.sys.write_text(".lab/link",line)?
+    }
+    let names=ask(mut bridge,"login")?
+    row(id,"usable",start,names)?
+    if names!="qlledger,qlrelay,qlsignal" { return 6 }
+    std.sys.Clock.sleep(std.time.millis(1100))
+    let warm=std.sys.Clock.now()
+    for op in ["list","open","start","open","status","logs","restart","stop"] {
+        let t=std.sys.Clock.now()
+        let answer=ask(mut bridge,op)?
+        row(id,"warm-$op",t,answer)?
+        if answer=="ERROR" || !ref && op=="start" && answer!="compose" { return 7 }
+    }
+    row(id,"warmup",warm,"complete")?
+    let baseline=inspectSignal()?
+    if !baseline.starts_with("false ") || !baseline.ends_with(" 1") {return 17}
+    let parts=baseline.split(" ")
+    if parts.len()!=4 || parts[2].len()!=64 {return 18}
+    let original=parts[2].clone()
+    let started=parts[1].clone()
+    for i in 0..2 {
+        let refresh=0u64
+        for op in ["list","open","start","status","logs","restart","stop"] {
+            let t=std.sys.Clock.now()
+            let answer=ask(mut bridge,op)?
+            row(id,op,t,answer)?
+            let expected=if op=="list" { names.clone() } else if op=="open" { "same" } else if op=="status" { "running" } else if op=="logs" { "ready" } else if ref { "ok" } else { "engine" }
+            if answer!=expected { return 8 }
+            if op=="status" {refresh=t}
+            if op=="logs" {
+                row(id,"refresh",refresh,"running+ready")?
+                let burst=std.sys.Clock.now()
+                for _ in 0..25 {
+                    let tick=std.sys.Clock.now()
+                    let seen=ask(mut bridge,"logs")?
+                    row(id,"repeat",tick,seen)?
+                    if seen!="ready" { return 16 }
+                }
+                row(id,"burst",burst,"25")?
+                let attached=std.sys.Clock.now()
+                std.sys.Clock.sleep(std.time.millis(850))
+                row(id,"attached",attached,"running")?
+            }
+            if op=="start" || op=="restart" || op=="stop" {
+                let begin=std.sys.Clock.now()
+                let state=inspectSignal()?
+                row(id,"inspect-$op",begin,state)?
+                if !state.ends_with(" $original 1") || state.split(" ").len()!=4 { return 13 }
+                let stamp=state.split(" ")[1].clone()
+                if op=="stop" {
+                    if !state.starts_with("false ") || stamp!=started {return 14}
+                } else {
+                    if !state.starts_with("true ") || stamp==started {return 15}
+                    started=stamp.clone()
+                }
+            }
+            if op=="start" {
+                let idle=std.sys.Clock.now()
+                std.sys.Clock.sleep(std.time.millis(850))
+                row(id,"idle",idle,"running")?
+            }
+        }
+    }
+    0
+}
+fn scanTime(id:str,serial:bool) -> u8 needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let c=cmd("build/quayline",["scan",".lab/corpus"])
+    if serial { c.env=.Some(["QUAY_SERIAL=1","PATH=/usr/bin:/bin:/opt/homebrew/bin","DOCKER_CONFIG=${std.sys.Fs.resolve(".lab/config")?}"]) }
+    let start=std.sys.Clock.now()
+    let child=spawn(c)?
+    let .Ok(watcher)=try observe(id,"${child.pid()}") else { child.abort(); return 12 }
+    defer watcher.abort()
+    let r=child.close()?
+    row(id,"scan",start,"${r.stdout.len()}")?
+    if r.status!=.Code(1) || r.stdout!=std.sys.Fs.read_text("results/graph.json")? { return 9 }
+    0
+}
+fn measure(count:u64) -> u8 needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let id=std.sys.Fs.read_text(".lab/engine-id")?.trim()
+    if id.len()<30 || docker(["info","--format","{{.Name}} {{.ID}}"])?.stdout.trim()!="colima-quay $id" { return 2 }
+    for i in 0..count {
+        for j in 0..2 {
+            let kind=if (i+j)%2==0 { "ref" } else { "app" }
+            let code=round("$kind$i",kind)?
+            if kind=="ref" {
+                let disk=docker(["inspect","--size","--format","{{.SizeRootFs}} {{.SizeRw}}","ql-reference"])?
+                row("$kind$i","storage",std.sys.Clock.now(),disk.stdout.trim())?
+                if docker(["stop","-t","3","ql-reference"])?.status!=.Code(0) { return 10 }
+            }
+            if code!=0 { return code }
+        }
+    }
+    for i in 0..count {
+        for j in 0..2 {
+            let serial=(i+j)%2==0
+            let kind=if serial { "serial" } else { "pool" }
+            let code=scanTime("$kind$i",serial)?
+            if code!=0 { return code }
+        }
+    }
+    0
+}
+
+fn inspectSignal() -> str needs {std.sys.Process} fails {std.sys.IoError} {
+    let r=docker(["inspect","-f","{{.State.Running}} {{.State.StartedAt}} {{.Id}} {{.Config.StopTimeout}}","qlsignal-pulse-1"])?
+    if r.status!=.Code(0) {return ""}
+    r.stdout.trim()
+}

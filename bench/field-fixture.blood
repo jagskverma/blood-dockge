@@ -1,0 +1,103 @@
+namespace checks
+
+// Only the reviewed, hash-pinned panel. Leave runtime options and commands
+// in place. Reject any port or configurable mount not covered by the plan.
+fn isolate(raw:str,project:str,port:u64,portable:bool) -> str {
+    let out=""
+    let data=false
+    let skipping=false
+    let i=0u64
+    for line in raw.lines() {
+        let s=line.trim()
+        if s.starts_with("#") || s=="" {
+            if !portable {out.push("$line\n")}
+            continue
+        }
+        if skipping && line.starts_with("      ") {continue}
+        skipping=false
+        if portable && (s.starts_with("container_name:") || s.starts_with("restart:") || s.starts_with("hostname:") || s=="expose:") {
+            skipping=s=="expose:"
+            continue
+        }
+        if s.starts_with("container_name:") {
+            out.push("    container_name: $project-unit\n")
+            continue
+        }
+        if s=="ports:" {
+            out.push("$line\n")
+            skipping=true
+            let dest=if project.ends_with("208") {"6379"} else if project.ends_with("207") {"5672"} else if project.ends_with("116") {"5230"} else if project.ends_with("050") {"8090/tcp"} else if project.ends_with("135") || project.ends_with("009") {"3000"} else if project.ends_with("205") {"9090"} else if project.ends_with("099") {"80/tcp"} else {"80"}
+            out.push("      - \"127.0.0.1:$port:$dest\"\n")
+            if project.ends_with("135") {out.push("      - \"127.0.0.1:49404:3001\"\n")}
+            i+=1
+            continue
+        }
+        if s.contains("DOCKER_VOLUME_STORAGE") || s.contains("LD_HOST_DATA_DIR") {
+            let target=if project.ends_with("116") {"/var/opt/memos"} else if project.ends_with("050") {"/beszel_data"} else if project.ends_with("205") {"/etc/linkding/data"} else {"/data"}
+            if !s.ends_with(":$target") && !s.ends_with(":$target\"") {return ""}
+            data=true
+            out.push("      - isolated:$target\n")
+            continue
+        }
+        out.push("$line\n")
+    }
+    if i!=1 {return ""}
+    if data {out.push("volumes:\n  isolated:\n")}
+    out
+}
+
+// Second public cohort. Port targets and images are committed in the frozen panel.
+fn loopbackCopy(raw:str,service:str,port:str,target:str) -> str {
+    let out=""
+    let inserted=false
+    let config=false
+    for line in raw.lines() {
+        if line.trim()=="- ../files/searxng:/etc/searxng" {
+            out.push("      - isolated-config:/etc/searxng\n")
+            config=true
+            continue
+        }
+        out.push("$line\n")
+        if line=="  $service:" {
+            if inserted {return ""}
+            out.push("    ports:\n      - \"127.0.0.1:$port:$target\"\n")
+            inserted=true
+        }
+        if line=="volumes:" && config {out.push("  isolated-config: {}\n")}
+    }
+    if !inserted {return ""}
+    out
+}
+fn fieldFixtures() -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let root=".lab/holdout"
+    for line in std.sys.Fs.read_text("results/holdout/panel.tsv")?.trim().lines() {
+        let f=line.split("\t")
+        if f[0]=="id" {continue}
+        let id=f[0]
+        let raw=std.sys.Fs.read_text("$root/raw/qlh$id/compose.yaml")?
+        for kind in ["qlb","qlp"] {
+            if kind=="qlp" && f[5]!="yes" {continue}
+            let project="$kind$id"
+            let path="$root/$project/$project"
+            std.sys.Fs.make_dir_all(path)?
+            let port=if id=="208" {49401u64} else if id=="207" {49409u64} else {num(f[3])}
+            let yaml=if f.len()==7 {loopbackCopy(raw,f[2].split(",")[0],f[3],f[6])} else {isolate(raw,project,port,kind=="qlp")}
+            if yaml=="" {return 3}
+            std.sys.write_text("$path/compose.yaml",yaml)?
+            if f.len()==6 && id=="205" {std.sys.write_text("$path/.env","")?}
+            std.sys.Stdio.write_out("$project\t${f[1]}\t${f[2]}\t${f[3]}\t${f[4]}\n")?
+        }
+    }
+    0
+}
+
+test "sandbox boundaries and separate portability arm" {
+    let s="services:\n  s:\n    image: real\n    restart: always\n    ports:\n      - 80:80\n    environment:\n      - TEST=keep\n"
+    let a=isolate(s,"qlb042",49407,false)
+    let b=isolate(s,"qlp042",49407,true)
+    assert a.contains("127.0.0.1:49407:80")
+    assert a.contains("restart: always")
+    assert !b.contains("restart:")
+    assert b.contains("TEST=keep")
+    assert isolate("services:\n","qlb042",49407,false)==""
+}

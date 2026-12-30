@@ -1,0 +1,15 @@
+qlb208	Redis	redis	0	redis:latest
+qlb099	IT-Tools	it-tools	49402	corentinth/it-tools:latest
+qlp099	IT-Tools	it-tools	49402	corentinth/it-tools:latest
+qlb135	OpenSpeedTest	openspeedtest	49403	openspeedtest/latest:latest
+qlp135	OpenSpeedTest	openspeedtest	49403	openspeedtest/latest:latest
+qlb116	Memos	memos	49405	neosmemo/memos:latest
+qlp116	Memos	memos	49405	neosmemo/memos:latest
+qlb050	Beszel	beszel	49406	henrygd/beszel:latest
+qlp050	Beszel	beszel	49406	henrygd/beszel:latest
+qlb042	Answer	answer	49407	answerdev/answer:latest
+qlp042	Answer	answer	49407	answerdev/answer:latest
+qlb205	Linkding	linkding	49408	sissbruecker/linkding:latest
+qlb207	RabbitMQ	rabbitmq	0	rabbitmq:latest
+qlb039	WordPress	wordpress,db	49410	wordpress:latest,mariadb:11.8
+qlb009	Gitea	gitea,db	49411	gitea/gitea:latest,postgres:alpine

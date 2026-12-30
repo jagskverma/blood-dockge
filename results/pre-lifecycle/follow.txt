@@ -1,0 +1,3 @@
+start passed: two streams, 100 ordered lines, stderr, redaction, new output without status poll
+restart passed: two streams, 100 ordered lines, stderr, redaction, new output without status poll
+stop passed: fresh Compose fallback after stream invalidation

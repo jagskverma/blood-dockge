@@ -1,0 +1,61 @@
+namespace checks
+
+fn cleanupCycle() needs {std.sys.Process} fails {std.sys.IoError} {
+    let r=docker(["compose","-p","qlcycleprobe","-f",".lab/cycle-test/qlcycleprobe/compose.yaml","down","-t","1"])?
+    if r.status!=.Code(0) {fail std.sys.io(.Invalid,"cycle teardown")}
+}
+fn cycleState() -> str needs {std.sys.Process} fails {std.sys.IoError} {
+    let r=docker(["inspect","-f","{{.Id}} {{.State.StartedAt}} {{.State.Running}} {{.Config.StopTimeout}}","qlcycleprobe-pulse-1"])?
+    if r.status!=.Code(0) {fail std.sys.io(.Invalid,"missing cycle probe")}
+    r.stdout.trim()
+}
+fn cycleTest() -> u8 needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let id=std.sys.Fs.read_text(".lab/engine-id")?.trim()
+    if id.len()<30 || docker(["info","--format","{{.Name}} {{.ID}}"])?.stdout.trim()!="colima-quay $id" { return 2 }
+    let prior=docker(["ps","-aq","--filter","label=com.docker.compose.project=qlcycleprobe"])?
+    if prior.status!=.Code(0) || prior.stdout.trim()!="" {return 3}
+    let root=".lab/cycle-test"
+    let file="$root/qlcycleprobe/compose.yaml"
+    let clash="$root/qlclash/compose.yaml"
+    let spec=yaml(0).replace("48100","49223")
+    std.sys.Fs.make_dir_all("$root/qlcycleprobe")?
+    std.sys.Fs.make_dir_all("$root/qlclash")?
+    if std.sys.Fs.exists(clash)? {return 4}
+    std.sys.write_text(file,spec)?
+    let server=spawn(cmd("build/quayline",["serve",root.clone()]))?
+    defer server.abort()
+    let link=recv(mut server)?
+    if !link.starts_with("http://127.0.0.1:49371/#") {return 5}
+    std.sys.write_text(".lab/link",link)?
+    let bridge=spawn(cmd("node",["bench/wire.mjs","cycle"]))?
+    defer bridge.abort()
+    if ask(mut bridge,"login")?!="qlcycleprobe" || ask(mut bridge,"open")?!="same" {return 6}
+    defer cleanupCycle()?
+    if ask(mut bridge,"start")?!="compose" {return 7}
+    let initial=cycleState()?
+    if !initial.ends_with(" true 1") {return 8}
+    std.sys.Stdio.write_out("Compose created one new container with the configured timeout.\n")?
+    std.sys.write_text(clash,spec)?
+    {
+        defer std.sys.Fs.remove(clash)?
+        if !ask(mut bridge,"deny-restart")?.contains("port conflict") {return 9}
+        if !ask(mut bridge,"deny-stop")?.contains("Confirm the current file") || cycleState()?!=initial {return 10}
+        if ask(mut bridge,"stop")?!="engine" {return 11}
+        let stopped=cycleState()?
+        if stopped!=initial.replace(" true "," false ") {return 12}
+        if !ask(mut bridge,"deny-start")?.contains("port conflict") || cycleState()?!=stopped {return 13}
+    }
+    std.sys.Stdio.write_out("A new port conflict blocked restart and start. Only a confirmed stop succeeded.\n")?
+    if ask(mut bridge,"start")?!="engine" || ask(mut bridge,"restart")?!="engine" {return 14}
+    let warm=cycleState()?
+    if warm==initial || !warm.starts_with(initial.split(" ")[0]) || !warm.ends_with(" true 1") {return 15}
+    std.sys.write_text(file,spec.replace("ready","applied"))?
+    if !ask(mut bridge,"deny-start")?.contains("Confirm the current file") || cycleState()?!=warm {return 16}
+    if ask(mut bridge,"open")?!="same" || ask(mut bridge,"start")?!="compose" {return 17}
+    let fresh=cycleState()?
+    if fresh.starts_with(initial.split(" ")[0]) || !fresh.ends_with(" true 1") {return 18}
+    if !docker(["logs","qlcycleprobe-pulse-1"])?.stdout.contains("applied") {return 19}
+    if ask(mut bridge,"stop")?!="engine" {return 20}
+    std.sys.Stdio.write_out("Warm actions retained container identity and grace. A stale revision failed. Compose replaced the edited container and its logs confirmed the new command.\n")?
+    0
+}

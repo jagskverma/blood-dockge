@@ -1,0 +1,53 @@
+namespace checks
+
+fn fieldPin() -> bool needs {std.sys.Process,std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let id=std.sys.Fs.read_text(".lab/engine-id")?.trim()
+    id.len()>=30 && docker(["info","-f","{{.Name}} {{.ID}}"])?.stdout.trim()=="colima-quay $id"
+}
+fn reference(group:str) -> str needs {std.sys.Process,std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let id=std.sys.Fs.read_text(".lab/holdout/refs/$group")?.trim()
+    if id.len()!=64 || !std.enc.is_lower_hex(id) {return ""}
+    let check=docker(["inspect","-f","{{.Id}} {{.Name}} {{.State.Running}} {{index .Config.Labels \"quayline.study\"}}",id.clone()])?
+    if check.stdout.trim()!="$id /qlhold-$group false holdout-v1" {return ""}
+    id.clone()
+}
+fn endRef(id:str) needs {std.sys.Process} fails {std.sys.IoError} {
+    if docker(["stop","-t","3",id.clone()])?.status!=.Code(0) {fail std.sys.io(.Invalid,"field manager stop")}
+}
+fn configCheck(id:str,name:str) -> str needs {std.sys.Process} fails {std.sys.IoError} {
+    let r=docker(["exec","-w","/opt/stacks/$name",id.clone(),"docker","compose","config","--quiet"])?
+    if r.status==.Code(0) {return "ok"}
+    if r.stderr.contains("no such file") || r.stderr.contains("not found") {return "missing-input"}
+    if r.stderr.contains("required") || r.stderr.contains("variable") {return "variables"}
+    "invalid"
+}
+fn fieldCatalog(arm:str) -> u8 needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    if !fieldPin()? || arm!="ref" && arm!="app" {return 2}
+    let ref=arm=="ref"
+    let id=reference("raw")?
+    if id=="" {return 3}
+    let c=if ref {cmd("/opt/homebrew/bin/docker",["--context","colima-quay","start",id.clone()])} else {cmd("build/quayline",["serve",".lab/holdout/raw"])}
+    let server=spawn(c)?
+    defer server.abort()
+    defer {if ref {endRef(id)?}}
+    let first=recv(mut server)?
+    if ref && first!=id || !ref && !first.starts_with("http://127.0.0.1:49371/#") {return 4}
+    if !ref {std.sys.write_text(".lab/holdout/link",first)?}
+    let bridge=spawn(cmd("node",["bench/field-wire.mjs",arm.clone(),"raw"]))?
+    defer bridge.abort()
+    let names=ask(mut bridge,"login")?.split(",")
+    if names.len()<1 || !names[0].starts_with("qlh") {return 5}
+    std.sys.Stdio.write_out("project\tcohort\tdiscovered\topen\tsave\tconfig\n")?
+    for row in std.sys.Fs.read_text("results/holdout/sources.tsv")?.trim().lines() {
+        let f=row.split("\t")
+        let name=f[0]
+        if name=="project" {continue}
+        let found=names.contains(name)
+        let opened=ask(mut bridge,"open $name")?
+        let saved=ask(mut bridge,"save $name")?
+        let config=if ref {configCheck(id,name)?} else {"included-in-policy"}
+        std.sys.Stdio.write_out("$name\t${f[1]}\t$found\t$opened\t$saved\t$config\n")?
+        if saved=="EOF" {return 6}
+    }
+    0
+}

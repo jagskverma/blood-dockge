@@ -1,0 +1,11 @@
+arm	cohort	projects	discovered	byte_exact	saves	compose_config
+ref	upstream	10	10	10	10	7
+ref	community	157	157	157	157	143
+ref	docker	39	39	39	39	38
+ref	guide	3	3	3	3	3
+ref	all	209	209	209	209	191
+app	upstream	10	10	0	0	n/a
+app	community	157	157	1	0	n/a
+app	docker	39	39	1	0	n/a
+app	guide	3	3	1	0	n/a
+app	all	209	209	3	0	n/a

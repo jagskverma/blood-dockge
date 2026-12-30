@@ -1,0 +1,126 @@
+namespace checks
+
+fn resultIn(lines:Vec<str>,run:str,op:str) -> str {
+    for line in lines {
+        let parts=line.split("\t")
+        if parts.len()==6 && parts[0]==run && parts[1]==op {return parts[5].clone()}
+    }
+    "missing"
+}
+fn eligibles() -> Vec<str> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let groups:Vec<str>=["raw"]
+    for line in std.sys.Fs.read_text("results/holdout/cases.tsv")?.trim().lines() {
+        let group=line.split("\t")[0].clone()
+        let rows=std.sys.Fs.read_text("results/holdout/checks/$group.tsv")?.trim().lines()
+        if resultIn(rows,"$group-ref0","result")=="ok" && resultIn(rows,"$group-app0","result")=="ok" {
+            groups.push(group.clone())
+        }
+    }
+    groups
+}
+fn fieldEligible() needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    for g in eligibles()? {std.sys.Stdio.write_out("$g\n")?}
+}
+fn panelReport() needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    std.sys.Stdio.write_out("case\tname\tref\tapp\tref_probe\tapp_probe\tref_status\tapp_status\tref_logs\tapp_logs\n")?
+    for line in std.sys.Fs.read_text("results/holdout/cases.tsv")?.trim().lines() {
+        let f=line.split("\t")
+        let g=f[0]
+        let rows=std.sys.Fs.read_text("results/holdout/checks/$g.tsv")?.trim().lines()
+        let text="$g\t${f[1]}"
+        for op in ["result","ready-create","status","logs"] {
+            for arm in ["ref","app"] {text.push("\t${resultIn(rows,"$g-${arm}0",op)}")}
+        }
+        std.sys.Stdio.write_out("$text\n")?
+    }
+}
+fn sourceReport() needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    std.sys.Stdio.write_out("arm\tcohort\tprojects\tdiscovered\tbyte_exact\tsaves\tcompose_config\n")?
+    for arm in ["ref","app"] {
+        let rows=std.sys.Fs.read_text("results/holdout/$arm.tsv")?.trim().lines()
+        for cohort in ["upstream","community","docker","guide","dokploy","all"] {
+            let count=0u64
+            let listed=0u64
+            let same=0u64
+            let saved=0u64
+            let config=0u64
+            for line in rows {
+                let f=line.split("\t")
+                if f[0]=="project" || cohort!="all" && cohort!=f[1] {continue}
+                count+=1
+                if f[2]=="true" {listed+=1}
+                if f[3]=="same" {same+=1}
+                if f[4]=="saved" || f[4]=="saved-editor" || f[4]=="saved-managed" {saved+=1}
+                if f[5]=="ok" {config+=1}
+            }
+            let label=if arm=="ref" {"$config"} else {"n/a"}
+            std.sys.Stdio.write_out("$arm\t$cohort\t$count\t$listed\t$same\t$saved\t$label\n")?
+        }
+    }
+}
+fn pairRows(lines:Vec<str>,group:str,i:u64) -> bool {
+    resultIn(lines,"$group-ref$i","result")=="ok" && resultIn(lines,"$group-app$i","result")=="ok"
+}
+fn timedSuccess(op:str,result:str) -> bool {
+    if result.starts_with("error-") || result.contains("failed") || result=="missing" {return false}
+    if op=="logs" || op=="repeat" {return result.ends_with("-records")}
+    if op=="status" {return result=="running"}
+    true
+}
+fn fieldTiming() needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    std.sys.Stdio.write_out("case_task\tref_n\tapp_n\tref_min\tref_p50\tref_p95\tref_max\tapp_min\tapp_p50\tapp_p95\tapp_max\tref_over_app\tchange_pct\tref_rate_if_us\tapp_rate_if_us\n")?
+    for g in eligibles()? {
+        let lines=std.sys.Fs.read_text("results/holdout/times/$g.tsv")?.trim().lines()
+        for op in ["usable","list","open","create","ready-create","start","ready-start","status","logs","repeat","restart","ready-restart","stop"] {
+            let old=Vec.new<u64>()
+            let new=Vec.new<u64>()
+            for i in 1..5 {
+                if !pairRows(lines,g,i) {continue}
+                let a=Vec.new<u64>()
+                let b=Vec.new<u64>()
+                let valid=true
+                for line in lines {
+                    let f=line.split("\t")
+                    if f[1]!=op || f[0]!="$g-ref$i" && f[0]!="$g-app$i" {continue}
+                    if !timedSuccess(op,f[5]) {valid=false}
+                    if f[0]=="$g-ref$i" {a.push(num(f[4]))} else {b.push(num(f[4]))}
+                }
+                if valid && a.len()==b.len() {
+                    for v in a {old.push(v)}
+                    for v in b {new.push(v)}
+                }
+            }
+            if old.len()>0 {stats("$g/$op",old,new)?}
+        }
+        fieldRss(g,lines)?
+    }
+}
+fn fieldRss(g:str,lines:Vec<str>) needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let guest=std.sys.Fs.read_text("results/holdout/samples/$g.guest")?.trim().lines()
+    for stage in ["idle","session"] {
+        let old=Vec.new<u64>()
+        let new=Vec.new<u64>()
+        for i in 1..5 {
+            if !pairRows(lines,g,i) {continue}
+            for line in lines {
+                let f=line.split("\t")
+                let run=f[0]
+                if f[1]!=stage || run!="$g-ref$i" && run!="$g-app$i" {continue}
+                let ref=run=="$g-ref$i"
+                let rows=if ref {guest.clone()} else {std.sys.Fs.read_text("results/holdout/samples/$run.rss")?.trim().lines()}
+                let samples=Vec.new<u64>()
+                for row in rows {
+                    let parts=row.split(if ref {" "} else {"\t"})
+                    if parts.len()<3 {continue}
+                    let t=num(parts[0])
+                    if t>=num(f[2]) && t<=num(f[3]) && num(parts[2])>0 {samples.push(num(parts[2]))}
+                }
+                samples.sort()
+                if samples.len()==0 {fail std.sys.io(.Invalid,"missing manager RSS")}
+                let value=if stage=="idle" {percentile(samples,50)} else {samples[samples.len()-1]}
+                if ref {old.push(value)} else {new.push(value)}
+            }
+        }
+        if old.len()>0 {stats("$g/$stage-KiB",old,new)?}
+    }
+}

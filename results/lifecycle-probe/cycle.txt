@@ -1,0 +1,3 @@
+Compose created one new container with the configured timeout.
+A new port conflict blocked restart and start. Only a confirmed stop succeeded.
+Warm actions retained container identity and grace. A stale revision failed. Compose replaced the edited container and its logs confirmed the new command.

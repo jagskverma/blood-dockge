@@ -1,0 +1,179 @@
+namespace quayline
+
+@derive(std.Json)
+struct Request { action:str, name:str, text:str, revision:str, confirm:str }
+@derive(std.Json)
+struct Reply { backend:str = "", ok:bool = false, message:str = "", html:str = "", text:str = "", revision:str = "", names:Vec<str> = [] }
+
+fn failMsg(s:str) -> Reply { Reply {message:s.clone()} }
+fn action(app:App,name:str,args:Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    compose(app,name,"${app.root}/$name/compose.yaml",args)?
+}
+fn revision(root:str,name:str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat("$root/$name/compose.yaml")?
+    "${s.inode}-${s.changed.ns}-${s.len}"
+}
+fn enc(s:str) -> str {
+    s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
+}
+fn renderGraph(g:Graph) -> str {
+    let label=if g.edges.len()==1 { "conflict" } else { "conflicts" }
+    let html = "<h2>${g.edges.len()} $label</h2><p>${g.projects} projects · ${g.claims.len()} resource claims · ${g.errors.len()} validation errors</p>"
+    for e in g.errors { html.push("<p class='failure'>${enc(e)}</p>") }
+    for edge in g.edges {
+        let x = enc(edge.left)
+        let y = enc(edge.right)
+        let l = enc(edge.left.split("/")[0])
+        let r = enc(edge.right.split("/")[0])
+        html.push("<article><small class='${edge.severity}'>${edge.severity}</small> <b>${edge.kind}</b> <code>${enc(edge.resource)}</code><div class='pair'><button data-stack='$l'>$x</button><i></i><button data-stack='$r'>$y</button></div><p>${edge.fix}</p></article>")
+    }
+    html
+}
+fn status(app:App,name:str,raw:str,mut live:Live) -> Reply needs {std.sys.Process,std.sys.Unix,std.sys.Net,std.sys.Clock,std.sys.Poll} fails { std.sys.IoError } {
+    let result = action(app,name,["ps","-a","--no-trunc","--format","json"])?
+    if result.status != .Code(0) { return failMsg("Cannot read status. Check the test engine.") }
+    let html = ""
+    let targets=Vec.new<Target>()
+    let eligible=true
+    for line in result.stdout.lines() {
+        if line.trim()=="" { continue }
+        let .Some(obj) = (try std.json.Value.parse(line)).ok() else { return failMsg("Unexpected Compose status format.") }
+        let state = enc(string(obj,"State"))
+        let service = enc(string(obj,"Service"))
+        let id=string(obj,"ID")
+        let label=string(obj,"Name")
+        if state!="running" || string(obj,"Project")!=name || id.len()!=64 || !std.enc.is_lower_hex(id) || !valid(string(obj,"Service")) || !label.starts_with("$name-") {
+            eligible=false
+        } else {
+            targets.push(Target {id:id.clone(),label:label[name.len()+1..label.len()].clone()})
+        }
+        let image = enc(string(obj,"Image"))
+        let ports = enc(string(obj,"Ports"))
+        html.push("<tr><td><b>$service</b></td><td><span class='$state'>$state</span></td><td>$image</td><td>$ports</td></tr>")
+    }
+    if !eligible {targets.clear()}
+    // On a stream failure the ordinary Compose snapshot remains available.
+    let _=try subscribe(mut live,app.socket,name,raw,targets)
+    if html=="" { html="<tr><td colspan='4'>No containers yet. Start this project to create them.</td></tr>" }
+    Reply {ok:true,html:html.clone()}
+}
+fn request(mut app:App, req:Request, nonce:str,mut live:Live) -> Reply needs {std.sys.Process,std.sys.Fs,std.sys.Net,std.sys.Clock,std.sys.Unix,std.sys.Poll} fails { std.sys.IoError,std.Malformed } {
+    let op=req.action
+    if op=="graph" || op=="open" && req.name!=live.project { clearLogs(mut live) }
+    if op=="list" {
+        let names=discover(app.root)?
+        let html=""
+        let result=command(app,"docker-compose",["ls","--all","--format","json"])?
+        if result.status!=.Code(0) { return failMsg("Cannot list Compose projects.") }
+        let .Some(rows)=(try std.json.Value.parse(result.stdout)).ok() else { return failMsg("Invalid project list.") }
+        let states=Map.new<str,str>()
+        for i in 0..rows.len() {
+            let row=(try rows.at(i)).ok() ?? .Null
+            states.insert(string(row,"Name"),string(row,"Status"))
+        }
+        // Check during discovery so conflicts are visible before opening
+        // a project. Never use this advisory result to authorize an action.
+        let flagged=Set.new<str>()
+        if names.len()<=256 {
+            if (try scan(mut app)).ok() is .Some(graph) {
+                for edge in graph.edges {
+                    let _=flagged.insert(edge.left.split("/")[0].clone())
+                    let _=flagged.insert(edge.right.split("/")[0].clone())
+                }
+                for issue in graph.errors {let _=flagged.insert(issue.split(" • ")[0].clone())}
+            }
+        }
+        for n in names {
+            let state=enc(states.lookup(n) ?? "file only")
+            let mark=if state.starts_with("running") { "●" } else { "◇" }
+            let warning=if flagged.contains(n) {" ⚠"} else {""}
+            let hint=if flagged.contains(n) {" · Check Preflight"} else {""}
+            html.push("<button data-stack='$n' title='$state$hint'><span>$mark</span> $n$warning</button>")
+        }
+        return Reply {ok:true,html:html.clone(),names: names.clone()}
+    }
+    if op=="graph" { return Reply {ok:true,html:renderGraph(scan(mut app)?)} }
+    let name=req.name
+    if !valid(name) || !name.starts_with("ql") { return failMsg("Use a lowercase name starting with ql. Only digits, letters, underscores and hyphens are allowed.") }
+    let root=app.root.clone()
+    let dir="$root/$name"
+    let path="$dir/compose.yaml"
+    if op=="logs" && live.project==name {
+        if readProject(root,name)?==live.file {
+            if snapshot(live) is .Some(text) { return Reply {ok:true,message:"live",text:text.clone()} }
+        } else { clearLogs(mut live) }
+    }
+    let exists=discover(root)?.contains(name)
+    if op=="save" || op=="validate" {
+        let reason=sourceError(req.text)
+        if reason!="" { return failMsg(reason) }
+        if op=="save" && req.confirm!=name { return failMsg("Confirm the project name before saving.") }
+        let temp="$root/.draft-$nonce.yaml"
+        std.sys.write_text(temp,req.text)?
+        let g=Graph {}
+        let issue=normalize(mut app,name,temp,req.text,mut g)?
+        let conflict=if exists { readProject(root,name)?=="" || revision(root,name)?!=req.revision } else { req.revision!="" || std.sys.Fs.exists(dir)? }
+        if issue!="" || op=="validate" || conflict {
+            std.sys.Fs.remove(temp)?
+            if issue!="" { return failMsg(issue) }
+            if conflict { return failMsg("The file changed or the name is taken. Reload before saving.") }
+            return Reply {ok:true,message:"Compose validation passed. ${g.claims.len()} resource claims."}
+        }
+        if !exists { std.sys.Fs.create_dir_mode(dir,448)? }
+        std.sys.Fs.rename(temp,path)?
+        clearLogs(mut live)
+        return Reply {ok:true,message:"Saved to disk. Start to apply changes.", revision:revision(root,name)?}
+    }
+    if !exists { return failMsg("Project not found.") }
+    let raw=readProject(root,name)?
+    let issue=sourceError(raw)
+    if issue!="" { return failMsg(issue) }
+    if op=="open" { return Reply {ok:true,text:raw.clone(),revision:revision(root,name)?} }
+    if op=="status" || op=="logs" || op=="stop" {
+        let policy=Graph {}
+        let reason=normalize(mut app,name,path,raw,mut policy)?
+        if reason!="" { return failMsg(reason) }
+    }
+    if op=="status" { return status(app,name,raw,mut live)? }
+    if op=="logs" {
+        let log=action(app,name,["logs","--no-color","--tail","100"])?
+        if log.status!=.Code(0) { return failMsg("Cannot read logs.") }
+        return Reply {ok:true,message:"snapshot",text:scrub(log.stdout)}
+    }
+    if req.confirm!=name || req.revision!=revision(root,name)? { return failMsg("Confirm the current file. Reload if it has changed.") }
+    if op!="start" && op!="stop" && op!="restart" && op!="update" { return failMsg("Unknown action.") }
+    let pin=stamp(app.socket)?
+    if !identify(app)? || stamp(app.socket)?!=pin { return failMsg("Test engine identity changed. Mutation refused.") }
+    let g=Graph {}
+    if op!="stop" {
+        g=scan(mut app)?
+        if g.errors.len()>0 { return failMsg("Fix validation errors in Preflight first.") }
+        for e in g.edges {
+            if e.left.starts_with("$name/") || e.right.starts_with("$name/") {
+                return failMsg("Preflight found a ${e.kind} conflict. ${e.fix}")
+            }
+        }
+    }
+    if op=="update" {
+        if stamp(app.socket)?!=pin || revision(root,name)?!=req.revision || readProject(root,name)?!=raw {return failMsg("File or socket changed during preflight. Reload and try again.")}
+        if action(app,name,["pull"])?.status!=.Code(0) { return failMsg("Pull failed. Existing containers were left in place.") }
+        if !identify(app)? {return failMsg("Test engine identity changed after pull. Mutation refused.")}
+    }
+    let id=directId(app,req,raw)?
+    if stamp(app.socket)?!=pin {return failMsg("Test engine socket changed. Mutation refused.")}
+    if revision(root,name)?!=req.revision || readProject(root,name)?!=raw { return failMsg("File changed during preflight. Reload and try again.") }
+    let args:Vec<str>=if op=="stop" || op=="restart" { [op.clone()] } else { ["up","-d","--no-build"] }
+    clearLogs(mut live)
+    if id!="" {
+        let answer=exchange(app.socket,"POST /v1.47/containers/$id/$op",pin)?
+        if bodyOf(answer,"204")!=.Some("") {return failMsg("Engine did not confirm $op. Refresh status before retrying.")}
+        return Reply {ok:true,backend:"engine",message:"$name · $op complete."}
+    }
+    app.last=.None
+    let result=action(app,name,args)?
+    if result.status!=.Code(0) { return failMsg("Compose failed. Check image availability, port ownership and external resources.") }
+    if op=="start" || op=="update" {
+        app.last=try { deployment(app,name,req.revision,raw,"running")? } catch { _ => .None }
+    }
+    Reply {ok:true,backend:"compose",message:"$name · $op complete."}
+}

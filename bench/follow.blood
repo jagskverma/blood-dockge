@@ -1,0 +1,73 @@
+namespace checks
+
+fn validateTail(buf:str) -> bool {
+    if !buf.contains("clock-1 | ") || !buf.contains("no-such-quay-file") || !buf.contains("[sensitive line hidden]") || buf.contains("test-value") {return false}
+    let count=0u64
+    for line in buf.lines() {
+        if line.starts_with("counter-1 | ") {
+            if line!="counter-1 | ${21+count}" {return false}
+            count+=1
+        }
+    }
+    count==100
+}
+
+fn cleanProbe() needs {std.sys.Process} fails {std.sys.IoError} {
+    let r=docker(["compose","-p","qltailprobe","-f",".lab/stream-test/qltailprobe/compose.yaml","down","-t","1"])?
+    if r.status!=.Code(0) {fail std.sys.io(.Invalid,"probe teardown")}
+}
+
+// Synthetic, separate workspace. No status request between tail reads.
+fn followTest() -> u8 needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let id=std.sys.Fs.read_text(".lab/engine-id")?.trim()
+    if id.len()<30 || docker(["info","--format","{{.Name}} {{.ID}}"])?.stdout.trim()!="colima-quay $id" { return 2 }
+    let prior=docker(["ps","-aq","--filter","label=com.docker.compose.project=qltailprobe"])?
+    if prior.status!=.Code(0) || prior.stdout.trim()!="" {return 3}
+    let root=".lab/stream-test"
+    let spec=r#"services:
+  clock:
+    image: busybox:1.37
+    command: sh -c "ls /no-such-quay-file; echo tok''en=test-value; while true; do date -u; sleep 1; done"
+    stop_grace_period: 1s
+  counter:
+    image: busybox:1.37
+    command: sh -c "seq 1 120; sleep 600"
+    stop_grace_period: 1s
+"#
+    std.sys.Fs.make_dir_all("$root/qltailprobe")?
+    std.sys.write_text("$root/qltailprobe/compose.yaml",spec)?
+    let server=spawn(cmd("build/quayline",["serve",root.clone()]))?
+    defer server.abort()
+    let link=recv(mut server)?
+    if !link.starts_with("http://127.0.0.1:49371/#") { return 4 }
+    std.sys.write_text(".lab/link",link)?
+    let bridge=spawn(cmd("node",["bench/wire.mjs","probe"]))?
+    defer bridge.abort()
+    if ask(mut bridge,"login")?!="qltailprobe" || ask(mut bridge,"open")?!="same" {return 5}
+    defer cleanProbe()?
+    for action in ["start","restart"] {
+        if ask(mut bridge,action)?!="compose" {return 6}
+        std.sys.Clock.sleep(std.time.millis(400))
+        if ask(mut bridge,"status")?!="running" {return 7}
+        let .Ok(first)=try std.json.decode<str>(ask(mut bridge,"tail")?) else {return 8}
+        if !validateTail(first) {return 9}
+        std.sys.Clock.sleep(std.time.millis(1350))
+        let .Ok(second)=try std.json.decode<str>(ask(mut bridge,"tail")?) else {return 10}
+        if !validateTail(second) || second==first || !second.contains(first.split("counter-1")[0].trim()) {return 11}
+        std.sys.Stdio.write_out("$action passed: two streams, 100 ordered lines, stderr, redaction, new output without status poll\n")?
+    }
+    if ask(mut bridge,"stop")?!="compose" || ask(mut bridge,"stopped")?!="snapshot" {return 12}
+    std.sys.Stdio.write_out("stop passed: fresh Compose fallback after stream invalidation\n")?
+    0
+}
+
+test "follow check rejects missing, out-of-order or unredacted records" {
+    let prefix="clock-1 | no-such-quay-file\nclock-1 | [sensitive line hidden]\n"
+    let rows=""
+    for n in 21..121 { rows.push("counter-1 | $n\n") }
+    let good="$prefix$rows"
+    assert validateTail(good)
+    assert !validateTail(good.replace("counter-1 | 42\n",""))
+    assert !validateTail(good.replace("counter-1 | 42\n","counter-1 | 43\n"))
+    assert !validateTail("$good\nclock-1 | test-value\n")
+}

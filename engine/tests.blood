@@ -1,0 +1,97 @@
+namespace quayline
+
+fn port(owner:str,addr:str,proto:str) -> Claim {
+    Claim {owner:owner.clone(),address:addr.clone(),protocol:proto.clone(),kind:"port",resource:"8080"}
+}
+test "wildcard intersects loopback, not UDP or an unrelated address" {
+    let a=port("qlone/web","127.0.0.1","tcp")
+    assert compare(a,port("qltwo/web","0.0.0.0","tcp")).is_some()
+    assert compare(a,port("qlone/http","","tcp")).is_none()
+    assert compare(a,port("qltwo/http","127.0.0.1","udp")).is_none()
+    assert compare(a,port("qltwo/http","127.0.0.2","tcp")).is_none()
+}
+fn mount(owner:str,resource:str,w:bool) -> Claim {
+    Claim {owner:owner.clone(),kind:"path",resource:resource.clone(),writer:w}
+}
+test "path containment respects component boundaries and read-only consumers" {
+    let a=mount("a/x","/tmp/state",true)
+    assert compare(a,mount("b/y","/tmp/state/sub",true)).is_some()
+    assert compare(a,mount("b/y","/tmp/state2",true)).is_none()
+    assert compare(a,mount("b/y","/tmp/state",false)).is_none()
+}
+test "explicit external sharing is legitimate" {
+    let a=Claim {owner:"a/x",kind:"network",resource:"shared",external:true}
+    let b=Claim {owner:"b/x",kind:"network",resource:"shared",external:true}
+    assert compare(a,b).is_none()
+}
+test "no environment expansion, external files, privileged mode or paths as names" {
+    assert !valid("../escape")
+    assert !valid("qlone/file")
+    assert !valid("bad name")
+    assert sourceError("include: /private/other")!=""
+    assert sourceError("image: $$HOME")!=""
+    assert sourceError("env_file: .env")!=""
+    assert sourceError("privileged: true")!=""
+    assert sourceError("services:\n  job:\n    image: busybox:1.37")==""
+}
+test "hide sensitive log lines, encode user controlled HTML" {
+    assert !scrub("ready\nTOKEN=sample42\n").contains("sample42")
+    assert enc("<img>")=="&lt;img&gt;"
+}
+test "invalid normalized model cannot launch" {
+    let .Ok(model)=try std.json.Value.parse(r#"{"services":{"worker":{"privileged":true,"image":"busybox"}}}"#) else { assert false; return }
+    let g=Graph {}
+    assert !extract(mut g,"qlone",model)
+}
+
+test "Docker frames split across reads preserve stdout stderr and hide sensitive lines" {
+    let t=Tail {}
+    t.input.push_str("HTTP/1.0 200 OK\r\nContent-Type: application/vnd.docker.")
+    assert parseFrames(mut t,"web")
+    assert !t.header
+    t.input.push_str("multiplexed-stream\r\n\r\n")
+    t.input.push_u32_be(16777216)
+    t.input.push_u32_be(6)
+    t.input.push_str("hel")
+    assert parseFrames(mut t,"web")
+    assert t.rows.len()==0
+    t.input.push_str("lo\n")
+    t.input.push_u32_be(33554432)
+    t.input.push_u32_be(13)
+    t.input.push_str("TOKEN=abc\nok\n")
+    assert parseFrames(mut t,"web")
+    let out=""
+    renderTail(mut out,t)
+    assert out=="web | hello\nweb | [sensitive line hidden]\nweb | ok\n"
+    assert t.input.len()==0
+}
+
+test "log retention caps bytes and lines and preserves arrival order" {
+    let t=Tail {}
+    for i in 0..150 { appendRecord(mut t,"app","line $i") }
+    let out=""
+    renderTail(mut out,t)
+    assert out.starts_with("app | line 50\n")
+    assert out.ends_with("app | line 149\n")
+    assert t.rows.len()==100
+    let big="x"
+    for _ in 0..14 {big="$big$big"}
+    for _ in 0..12 {appendRecord(mut t,"app",big)}
+    assert t.total<65536
+    assert t.total==3*(big.len()+7)
+}
+
+test "invalid headers, broken multiplex records and excess frame sizes fail closed" {
+    let t=Tail {}
+    t.input.push_str("HTTP/1.0 404 Not Found\r\n\r\n")
+    assert !parseFrames(mut t,"api")
+    t.header=true
+    t.input.clear()
+    t.input.push_u32_be(16777216)
+    t.input.push_u32_be(65537)
+    assert !parseFrames(mut t,"api")
+    t.input.clear()
+    t.input.push_u32_be(0)
+    t.input.push_u32_be(0)
+    assert !parseFrames(mut t,"api")
+}

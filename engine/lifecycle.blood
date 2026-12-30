@@ -1,0 +1,114 @@
+namespace quayline
+
+// HTTP/1.0 uses close-delimited responses on this local Engine socket.
+// Never relay daemon bodies to the browser. Never retry a mutation.
+fn bodyOf(s:str,code:str) -> Option<str> {
+    if !s.starts_with("HTTP/1.0 $code ") && !s.starts_with("HTTP/1.1 $code ") {return .None}
+    let .Some(at)=(try s.find("\r\n\r\n")).ok() else {return .None}
+    let body=s[at+4..s.len()].clone()
+    for line in std.text.ascii_lower_str(s[0..at].clone()).split("\r\n") {
+        if line.starts_with("transfer-encoding:") {return .None}
+        if line.starts_with("content-length:") && line[15..line.len()].trim()!="${body.len()}" {return .None}
+    }
+    .Some(body.clone())
+}
+fn stamp(path:str) -> str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let s=std.sys.Fs.stat(path)?
+    "${s.inode}-${s.changed.ns}"
+}
+fn exchange(path:str,request:str,pin:str) -> str needs {std.sys.Unix,std.sys.Net,std.sys.Clock,std.sys.Poll,std.sys.Fs} fails {std.sys.IoError} {
+    let fd=std.sys.Unix.connect(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    if pin!="" && stamp(path)?!=pin {return ""}
+    std.sys.Net.send(fd,"$request HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?
+    let poll=std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll)?
+    std.sys.Poll.register_fd(mut poll,fd.borrow(),std.sys.Token{raw:0},std.sys.Interest.of(.Readable))?
+    let ready=Vec.new<std.sys.PollEvent>()
+    let buf=std.bytes.Bytes.new()
+    let deadline=std.sys.Clock.now()+90000000000
+    while buf.len()<2097152 {
+        let now=std.sys.Clock.now()
+        if now>=deadline || std.sys.Poll.wait(mut poll,mut ready,.Some(deadline-now))?==0 {return ""}
+        if std.sys.Net.recv_upto(fd,mut buf,65536)?==0 {return (try buf.to_str()).ok() ?? ""}
+    }
+    ""
+}
+fn query(socket:str,path:str) -> std.json.Value needs {std.sys.Unix,std.sys.Net,std.sys.Clock,std.sys.Poll,std.sys.Fs} fails {std.sys.IoError} {
+    let answer=exchange(socket,"GET /v1.47/$path","")?
+    let .Some(body)=bodyOf(answer,"200") else {return .Null}
+    (try std.json.Value.parse(body)).ok() ?? .Null
+}
+fn matchesEngine(app:App,info:std.json.Value) -> bool {
+    app.id.len()>=30 && app.socket.ends_with("/.colima/quay/docker.sock") &&
+        string(info,"Name")=="colima-quay" && string(info,"ID")==app.id
+}
+fn identify(app:App) -> bool needs {std.sys.Unix,std.sys.Net,std.sys.Clock,std.sys.Poll,std.sys.Fs} fails {std.sys.IoError} {
+    matchesEngine(app,query(app.socket,"info")?)
+}
+
+fn fullId(id:str) -> bool {id.len()==64 && std.enc.is_lower_hex(id)}
+fn taggedImage(image:str) -> bool {
+    let parts=image.split(":")
+    if parts.len()!=2 || parts[0]=="" || parts[1]=="" || parts[1]=="latest" || image.contains("..") {return false}
+    for c in image.chars() {
+        if !(c>=97 && c<=122 || c>=65 && c<=90 || c>=48 && c<=57 || c==45 || c==95 || c==46 || c==58) {return false}
+    }
+    true
+}
+
+// Remember only the last successful Compose deployment. A cache miss
+// always goes back through Compose. No engine state is assumed current.
+@derive(Eq)
+struct Deployment {
+    project:str, version:str, raw:str, service:str, id:str, image:str, digest:str, network:str, networkId:str
+}
+fn candidate(root:str,name:str,version:str,raw:str,model:std.json.Value,rows:std.json.Value,state:str) -> Option<Deployment> {
+    let services=field(model,"services")
+    let names=keys(services)
+    let networks=field(model,"networks")
+    let nets=keys(networks)
+    if !valid(name) || !name.starts_with("ql") || string(model,"name")!=name || names.len()!=1 || nets.len()!=1 || rows.len()!=1 || field(model,"volumes").len()!=0 {return .None}
+    let service=names[0].clone()
+    let spec=field(services,service)
+    let image=string(spec,"image")
+    let network=string(field(networks,nets[0]),"name")
+    if !valid(service) || !valid(network) || !taggedImage(image) || field(spec,"volumes").len()!=0 {return .None}
+    let .Ok(row)=try rows.at(0) else {return .None}
+    let id=string(row,"Id")
+    let digest=string(row,"ImageID")
+    let label=field(row,"Labels")
+    let aliases=field(row,"Names")
+    let .Ok(alias)=try aliases.at(0) else {return .None}
+    let attached=field(field(row,"NetworkSettings"),"Networks")
+    let networkId=string(field(attached,network),"NetworkID")
+    if field(row,"Mounts").is_null() || !fullId(id) || !digest.starts_with("sha256:") || !fullId(digest[7..digest.len()]) ||
+        string(row,"State")!=state || string(row,"Image")!=image || field(row,"Mounts").len()!=0 ||
+        aliases.len()!=1 || alias.as_str()!=.Some("/$name-$service-1") || attached.len()!=1 || !fullId(networkId) ||
+        string(label,"com.docker.compose.service")!=service || string(label,"com.docker.compose.project")!=name ||
+        string(label,"com.docker.compose.project.config_files")!="$root/$name/compose.yaml" ||
+        string(label,"com.docker.compose.project.working_dir")!="$root/$name" ||
+        string(label,"com.docker.compose.image")!=digest || !fullId(string(label,"com.docker.compose.config-hash")) ||
+        string(label,"com.docker.compose.container-number")!="1" || string(label,"com.docker.compose.oneoff")!="False" {return .None}
+    .Some(Deployment{project:name.clone(),version:version.clone(),raw:raw.clone(),service,id,image,digest,network,networkId})
+}
+fn deployment(app:App,name:str,version:str,raw:str,state:str) -> Option<Deployment> needs {std.sys.Unix,std.sys.Net,std.sys.Clock,std.sys.Poll,std.sys.Fs} fails {std.sys.IoError} {
+    let .Some(json)=app.cache.lookup("$name\n$raw") else {return .None}
+    let .Ok(model)=try std.json.Value.parse(json) else {return .None}
+    if field(model,"services").len()!=1 {return .None}
+    let rows=query(app.socket,"containers/json?all=1&filters=%7B%22label%22%3A%5B%22com.docker.compose.project%3D$name%22%5D%7D")?
+    candidate(app.root,name,version,raw,model,rows,state)
+}
+fn directId(app:App,req:Request,raw:str) -> str needs {std.sys.Unix,std.sys.Net,std.sys.Clock,std.sys.Poll,std.sys.Fs} fails {std.sys.IoError} {
+    let .Some(saved)=app.last else {return ""}
+    if saved.project!=req.name || saved.version!=req.revision || saved.raw!=raw || req.action=="update" {return ""}
+    let state=if req.action=="start" {"exited"} else {"running"}
+    if deployment(app,req.name,req.revision,raw,state)?!=app.last {return ""}
+    // Compose up reconciles local tag changes and missing/replaced networks.
+    if req.action=="start" {
+        if string(query(app.socket,"images/${saved.image}/json")?,"Id")!=saved.digest {return ""}
+        let net=query(app.socket,"networks/${saved.network}")?
+        if string(net,"Id")!=saved.networkId || string(net,"Name")!=saved.network || string(net,"Driver")!="bridge" {return ""}
+    }
+    saved.id.clone()
+}

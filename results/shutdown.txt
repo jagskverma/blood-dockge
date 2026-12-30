@@ -1,0 +1,21 @@
+qlsignal-pulse-1 Exited (137) 13 seconds ago
+ql-reference Exited (0) 19 seconds ago
+time="2026-12-30T01:19:56+05:30" level=info msg="stopping colima [profile=quay]"
+time="2026-12-30T01:19:56+05:30" level=info msg="stopping ..." context=docker
+Stopping 'docker.service', but its triggering units are still active:
+docker.socket
+colima-quay
+time="2026-12-30T01:19:56+05:30" level=info msg="stopping ..." context=vm
+time="2026-12-30T01:19:56+05:30" level=info msg="Sending SIGINT to hostagent process 23650"
+time="2026-12-30T01:19:56+05:30" level=info msg="Waiting for the host agent and the driver processes to shut down"
+time="2026-12-30T01:19:56+05:30" level=info msg="[hostagent] Received SIGINT, shutting down the host agent"
+time="2026-12-30T01:19:56+05:30" level=info msg="[hostagent] Shutting down the host agent"
+time="2026-12-30T01:19:56+05:30" level=info msg="[hostagent] Stopping forwarding \"/var/run/docker.sock\" (guest) to \"/Users/USER/.colima/quay/docker.sock\" (host)"
+time="2026-12-30T01:19:56+05:30" level=info msg="[hostagent] Stopping forwarding \"/var/run/containerd/containerd.sock\" (guest) to \"/Users/USER/.colima/quay/containerd.sock\" (host)"
+time="2026-12-30T01:19:56+05:30" level=info msg="[hostagent] Unmounting disk \"colima-quay\""
+time="2026-12-30T01:19:56+05:30" level=info msg="[hostagent] Shutting down VZ"
+time="2026-12-30T01:19:56+05:30" level=info msg="[hostagent] [VZ] - vm state change: stopped"
+time="2026-12-30T01:19:57+05:30" level=info msg="Waiting for the instance to shut down"
+time="2026-12-30T01:19:57+05:30" level=info msg="The instance colima-quay has shut down"
+time="2026-12-30T01:19:58+05:30" level=info msg=done
+quay       Stopped    aarch64    2       3GiB      12GiB    docker     

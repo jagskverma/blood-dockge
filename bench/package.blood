@@ -1,0 +1,5 @@
+Package {
+    name: "checks"
+    version: "0.1.0"
+    entry: "checks.main"
+}

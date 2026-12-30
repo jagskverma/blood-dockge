@@ -1,0 +1,16 @@
+case	name	ref	app	ref_probe	app_probe	ref_status	app_status	ref_logs	app_logs
+qlb208	Redis	ok	ok	pong	pong	running	running	terminal-records	live-records
+qlb099	IT-Tools	ok	open-error-sensitive	http-200	missing	running	missing	terminal-records	missing
+qlp099	IT-Tools	ok	ok	http-200	http-200	running	running	terminal-records	live-records
+qlb135	OpenSpeedTest	ok	open-error-sensitive	http-200	missing	running	missing	terminal-records	missing
+qlp135	OpenSpeedTest	ok	ok	http-200	http-200	running	running	terminal-records	live-records
+qlb116	Memos	unavailable-image	unavailable-image	missing	missing	missing	missing	missing	missing
+qlp116	Memos	unavailable-image	unavailable-image	missing	missing	missing	missing	missing	missing
+qlb050	Beszel	ok	open-error-sensitive	http-200	missing	running	missing	terminal-records	missing
+qlp050	Beszel	ok	ok	http-200	http-200	running	running	terminal-records	live-records
+qlb042	Answer	ok	open-error-sensitive	http-302	missing	running	missing	terminal-records	missing
+qlp042	Answer	ok	ok	http-302	http-302	running	running	terminal-records	live-records
+qlb205	Linkding	ok	open-error-sensitive	http-302	missing	running	missing	terminal-records	missing
+qlb207	RabbitMQ	create-timeout	open-error-sensitive	timeout	missing	missing	missing	missing	missing
+qlb039	WordPress	ok	open-error-sensitive	http-302	missing	running	missing	terminal-records	missing
+qlb009	Gitea	ok	open-error-sensitive	http-200	missing	running	missing	terminal-records	missing

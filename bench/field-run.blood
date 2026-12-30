@@ -1,0 +1,202 @@
+namespace checks
+
+struct Case { project:str, services:str, port:str, images:str }
+fn fieldCase(group:str) -> Option<Case> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if group=="raw" {return .Some(Case{project:"raw",services:"",port:"0",images:""})}
+    for line in std.sys.Fs.read_text("results/holdout/cases.tsv")?.trim().lines() {
+        let f=line.split("\t")
+        if f[0]==group {return .Some(Case{project:group.clone(),services:f[2].clone(),port:f[3].clone(),images:f[4].clone()})}
+    }
+    .None
+}
+fn vacant(group:str) -> bool needs {std.sys.Process} fails {std.sys.IoError} {
+    for object in ["container","network","volume"] {
+        let args:Vec<str>=[object.clone(),"ls","-q","--filter","label=com.docker.compose.project=$group"]
+        if object=="container" {args.push("-a")}
+        let check=docker(args)?
+        if check.status!=.Code(0) || check.stdout.trim()!="" {return false}
+    }
+    true
+}
+fn teardown(group:str) needs {std.sys.Process} fails {std.sys.IoError} {
+    let cmd=docker(["compose","--env-file","/dev/null","-p",group.clone(),"-f",".lab/holdout/$group/$group/compose.yaml","down","--volumes","--timeout","3"])?
+    if cmd.status!=.Code(0) || !vacant(group)? {fail std.sys.io(.Invalid,"isolated case teardown")}
+}
+fn imageIds(c:Case) -> Vec<str> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed} {
+    let ids=Vec.new<str>()
+    let data=std.sys.Fs.read_text("results/holdout/images.tsv")?.trim().lines()
+    for tag in c.images.split(",") {
+        for line in data {
+            let f=line.split("\t")
+            if f[0]!=tag || f[1]=="missing" {continue}
+            let digest=docker(["image","inspect","-f","{{.Id}}",tag.clone()])?
+            if digest.status!=.Code(0) || digest.stdout.trim()!=f[1] {return []}
+            ids.push(f[1].clone())
+        }
+    }
+    ids
+}
+fn inspectField(c:Case) -> str needs {std.sys.Process} fails {std.sys.IoError} {
+    let group=c.project
+    let ps=docker(["ps","-aq","--no-trunc","--filter","label=com.docker.compose.project=$group"])?
+    if ps.status!=.Code(0) || ps.stdout.trim()=="" {return "missing"}
+    let args:Vec<str>=["inspect","-f","{{index .Config.Labels \"com.docker.compose.service\"}} {{.Id}} {{.State.Running}} {{.State.StartedAt}} {{.Image}} {{.RestartCount}}"]
+    for id in ps.stdout.trim().lines() {args.push(id.clone())}
+    let out=docker(args)?
+    if out.status!=.Code(0) {return "inspect-failed"}
+    let rows=out.stdout.trim().lines()
+    rows.sort()
+    let text=""
+    for r in rows {if text!="" {text.push(",")};text.push(r)}
+    text
+}
+fn correct(c:Case,ids:Vec<str>,current:str,previous:str,op:str) -> bool {
+    let rows=current.split(",")
+    let prior=previous.split(",")
+    let names=c.services.split(",")
+    let stop=op=="stop" || op=="primeStop"
+    if names.len()!=rows.len() || ids.len()!=rows.len() {return false}
+    for i in 0..rows.len() {
+        let f=rows[i].split(" ")
+        if f.len()!=6 || !names.contains(f[0]) || f[1].len()!=64 || !ids.contains(f[4]) || f[5]!="0" || f[2]!=(if stop {"false"} else {"true"}) {return false}
+        if op!="create" {
+            if prior.len()!=rows.len() {return false}
+            let old=prior[i].split(" ")
+            if old.len()!=6 || old[0]!=f[0] || old[1]!=f[1] || (old[3]==f[3])!=stop {return false}
+        }
+    }
+    true
+}
+fn responsive(c:Case) -> str needs {std.sys.Process,std.sys.Clock} fails {std.sys.IoError} {
+    let until=std.sys.Clock.now()+35000000000
+    let result="timeout"
+    while std.sys.Clock.now()<until {
+        if c.port!="0" {
+            let r=std.sys.Process.run_status(cmd("/usr/bin/curl",["-qs","--noproxy","*","--max-time","2","-o","/dev/null","-w","%{http_code}","http://127.0.0.1:${c.port}/"]))?
+            let code=num(r.stdout.trim())
+            if r.status==.Code(0) && code>=200 && code<400 {return "http-$code"}
+            result="http-failed-$code"
+        } else if c.project=="qlb208" {
+            if docker(["exec","qlb208-redis-1","redis-cli","PING"])?.stdout.trim()=="PONG" {return "pong"}
+        } else if c.project=="qlb207" {
+            if docker(["exec","qlb207-rabbitmq-1","rabbitmq-diagnostics","-q","ping"])?.status==.Code(0) {return "rabbit-pong"}
+        }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    result
+}
+
+fn timedAsk(mut bridge:std.sys.IoChild,id:str,op:str,send:str) -> str needs {std.sys.Process,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let start=std.sys.Clock.now()
+    let answer=ask(mut bridge,send)?
+    row(id,op,start,answer)?
+    answer
+}
+fn exercise(mut bridge:std.sys.IoChild,id:str,c:Case,ids:Vec<str>,timed:bool) -> str needs {std.sys.Process,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let group=c.project
+    let opened=timedAsk(mut bridge,id,"open","open")?
+    if opened!="same" {return "open-$opened"}
+    let prev=""
+    let actions:Vec<str>=if timed {["create","primeStop","start","restart","stop"]} else {["create","stop"]}
+    for op in actions {
+        let send=if op=="create" {"start"} else if op=="primeStop" {"stop"} else {op.clone()}
+        let start=std.sys.Clock.now()
+        let out=timedAsk(mut bridge,id,op,send)?
+        if out!="engine" && out!="compose" {return "$op-$out"}
+        if send!="stop" {
+            let ready=responsive(c)?
+            row(id,"ready-$op",start,ready)?
+            if ready=="timeout" || ready.starts_with("http-failed") {
+                row(id,"failed-inspection",std.sys.Clock.now(),inspectField(c)?)?
+                return "$op-$ready"
+            }
+        }
+        let check=std.sys.Clock.now()
+        let state=inspectField(c)?
+        row(id,"inspect-$op",check,state)?
+        if !correct(c,ids,state,prev,op) {return "state-$op"}
+        prev=state.clone()
+        if op=="start" || !timed && op=="create" {
+            let t=std.sys.Clock.now()
+            std.sys.Clock.sleep(std.time.millis(850))
+            row(id,"idle",t,"running")?
+            let _=timedAsk(mut bridge,id,"status","status")?
+            std.sys.Clock.sleep(std.time.millis(150))
+            let _=timedAsk(mut bridge,id,"logs","logs")?
+            if timed {
+                for _ in 0..5 {let _=timedAsk(mut bridge,id,"repeat","logs")?}
+            }
+        }
+    }
+    "ok"
+}
+fn rawView(mut bridge:std.sys.IoChild,id:str) -> str needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let count=0u64
+    for line in std.sys.Fs.read_text("results/holdout/app.tsv")?.trim().lines() {
+        let f=line.split("\t")
+        if f[3]=="same" {
+            if timedAsk(mut bridge,id,"open","open ${f[0]}")?!="same" {return "open-mismatch"}
+            // Opening a project starts an upstream log PTY. Pace both clients
+            // so hundreds of short-lived subprocesses cannot exhaust the VM.
+            std.sys.Clock.sleep(std.time.millis(100))
+            count+=1
+        }
+    }
+    if count==0 {return "none"}
+    let start=std.sys.Clock.now()
+    std.sys.Clock.sleep(std.time.millis(850))
+    row(id,"idle",start,"catalog")?
+    "ok"
+}
+
+fn fieldRound(c:Case,ref:bool,iteration:u64,timed:bool) -> str needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let group=c.project
+    let arm=if ref {"ref"} else {"app"}
+    let run="$group-$arm$iteration"
+    let rid=reference(group)?
+    if rid=="" || !fieldPin()? {fail std.sys.io(.Invalid,"field identity")}
+    let ids=if group=="raw" {Vec.new<str>()} else {imageIds(c)?}
+    if group!="raw" && ids.len()!=c.services.split(",").len() {return "unavailable-image"}
+    if group!="raw" && !vacant(group)? {fail std.sys.io(.Invalid,"occupied project")}
+    let bridge=spawn(cmd("node",["bench/field-wire.mjs",arm.clone(),group.clone(),c.services.clone()]))?
+    defer bridge.abort()
+    if ask(mut bridge,"hello")?!="ready" {return "client"}
+    let launch=if ref {cmd("/opt/homebrew/bin/docker",["--context","colima-quay","start",rid.clone()])} else {cmd("build/quayline",["serve",".lab/holdout/$group"])}
+    let start=std.sys.Clock.now()
+    let server=spawn(launch)?
+    defer server.abort()
+    defer {if group!="raw" {teardown(group)?}}
+    defer {if ref {endRef(rid)?}}
+    let watcher=observe("holdout/samples/$run","${server.pid()}")?
+    defer watcher.abort()
+    let signal=recv(mut server)?
+    if ref && signal!=rid || !ref && !signal.starts_with("http://127.0.0.1:49371/#") {return "server"}
+    if !ref {std.sys.write_text(".lab/holdout/link",signal)?}
+    let names=ask(mut bridge,"login")?
+    row(run,"usable",start,"${names.split(",").len()}")?
+    if group=="raw" && names.split(",").len()!=209 || group!="raw" && names!=group {return "discovery"}
+    if timed {
+        let before=std.sys.Clock.now()
+        let list=ask(mut bridge,"list")?
+        row(run,"list",before,if list==names {"same"} else {"different"})?
+        if list!=names {return "list-mismatch"}
+    }
+    let result=if group=="raw" {rawView(mut bridge,run)?} else {exercise(mut bridge,run,c,ids,timed)?}
+    row(run,"session",start,result)?
+    result
+}
+
+fn fieldRun(group:str,timed:bool) -> u8 needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let .Some(c)=fieldCase(group)? else {return 2}
+    let runs=if timed {5u64} else {1u64}
+    for i in 0..runs {
+        for j in 0..2 {
+            let ref=(i+j)%2==0
+            let arm=if ref {"ref"} else {"app"}
+            let start=std.sys.Clock.now()
+            let result=fieldRound(c,ref,i,timed)?
+            row("$group-$arm$i","result",start,result)?
+        }
+    }
+    0
+}

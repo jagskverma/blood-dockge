@@ -1,0 +1,39 @@
+namespace quayline
+
+test "require exact HTTP status and complete body, reject transfer coding" {
+    assert bodyOf("HTTP/1.0 204 No Content\r\n\r\n","204")==.Some("")
+    assert bodyOf("HTTP/1.0 304 Not Modified\r\n\r\n","204").is_none()
+    assert bodyOf("HTTP/1.0 2040 Invalid\r\n\r\n","204").is_none()
+    assert bodyOf("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}","200").is_none()
+    assert bodyOf("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}","200").is_none()
+    assert bodyOf("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}","200")==.Some("{}")
+}
+fn fixtureJson(s:str) -> std.json.Value { (try std.json.Value.parse(s)).ok() ?? .Null }
+test "require pinned daemon ID, name and dedicated socket" {
+    let id="12345678-1234-1234-1234-123456789012"
+    let app=App{root:"/tests",socket:"/home/user/.colima/quay/docker.sock",config:"",id:id.clone()}
+    let info=fixtureJson("{\"Name\":\"colima-quay\",\"ID\":\"$id\"}")
+    assert matchesEngine(app,info)
+    assert !matchesEngine(app,.Null)
+    assert !matchesEngine(app,fixtureJson("{\"Name\":\"other\",\"ID\":\"$id\"}"))
+    app.id="wrong-$id"
+    assert !matchesEngine(app,info)
+    app.id=id.clone()
+    app.socket="/var/run/docker.sock"
+    assert !matchesEngine(app,info)
+}
+test "restrict direct actions to one matching container and a simple tagged image" {
+    let model=fixtureJson(r#"{"name":"qlone","services":{"web":{"image":"example:1"}},"networks":{"default":{"name":"qlone_default"}}}"#)
+    let row=r#"{"Id":"HASH","Names":["/qlone-web-1"],"Image":"example:1","ImageID":"sha256:HASH","Mounts":[],"State":"exited","Labels":{"com.docker.compose.project":"qlone","com.docker.compose.project.working_dir":"/tests/qlone","com.docker.compose.project.config_files":"/tests/qlone/compose.yaml","com.docker.compose.service":"web","com.docker.compose.image":"sha256:HASH","com.docker.compose.oneoff":"False","com.docker.compose.container-number":"1","com.docker.compose.config-hash":"HASH"},"NetworkSettings":{"Networks":{"qlone_default":{"NetworkID":"HASH"}}}}"#.replace("HASH","abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+    let rows=fixtureJson("[$row]")
+    let proof=candidate("/tests","qlone","1","file",model,rows,"exited")
+    assert proof.is_some()
+    assert proof!=candidate("/tests","qlone","2","file",model,rows,"exited")
+    assert proof!=candidate("/tests","qlone","1","new",model,rows,"exited")
+    assert candidate("/tests","qlone","1","file",model,rows,"running").is_none()
+    assert candidate("/tests","qlone","1","file",model,fixtureJson("[$row,$row]"),"exited").is_none()
+    for bad in [row.replace("False","True"),row.replace("/tests/","/other/"),row.replace("[]","[{}]"),row.replace("NetworkID","missing"),row.replace("abcdef","../../")] {
+        assert candidate("/tests","qlone","1","file",model,fixtureJson("[$bad]"),"exited").is_none()
+    }
+    for bad in ["example","example:latest","example:","../example:4","a:1?","a:1\r\n"] {assert !taggedImage(bad)}
+}

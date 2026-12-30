@@ -1,0 +1,137 @@
+namespace quayline
+
+@derive(std.Json)
+struct Claim {
+    owner: str, kind: str, resource: str, address: str = "", protocol: str = "",
+    writer: bool = false, external: bool = false, logical: str = ""
+}
+@derive(std.Json)
+struct Edge { left: str, right: str, kind: str, resource: str, severity: str, fix: str }
+@derive(std.Json)
+struct Graph { projects: u64 = 0, claims: Vec<Claim> = [], edges: Vec<Edge> = [], errors: Vec<str> = [] }
+
+fn field(v: std.json.Value, k: str) -> std.json.Value { (try v.get(k)).ok() ?? .Null }
+fn string(v: std.json.Value, k: str) -> str { field(v,k).as_str() ?? "" }
+fn keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys: names, .. } {
+        for j in 0..names.len() { out.push(names[j].clone()) }
+    }
+    out
+}
+fn flag(v: std.json.Value, k: str) -> bool { field(v,k).as_bool() ?? false }
+fn number(s: str) -> u64 { (try std.num.parse_u64(s)).ok() ?? 0 }
+fn valid(s: str) -> bool {
+    if s.len() == 0 || s.len() > 52 || s.starts_with("-") || s.starts_with("_") { return false }
+    for c in s.chars() {
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95) { return false }
+    }
+    true
+}
+fn allowed(v: std.json.Value, names: str) -> bool {
+    for k in keys(v) { if !names.contains(" $k ") { return false } }
+    true
+}
+
+// Use the normalized Compose model for both the graph and the launch policy.
+fn extract(mut graph: Graph, project: str, model: std.json.Value) -> bool {
+    let services = field(model,"services")
+    let volumes = field(model,"volumes")
+    let networks = field(model,"networks")
+    let safe = services.len() > 0 && allowed(model," name services networks volumes ")
+    for k in keys(volumes) {
+        if !allowed(field(volumes,k)," name external ") { safe = false }
+    }
+    for k in keys(networks) {
+        if !allowed(field(networks,k)," name external driver internal ipam ") { safe = false }
+        if field(field(networks,k),"ipam").len() != 0 { safe = false }
+        let driver = string(field(networks,k),"driver")
+        if driver != "" && driver != "bridge" { safe = false }
+    }
+    for service in keys(services) {
+        let s = field(services,service)
+        let owner = "$project/$service"
+        if !field(s,"entrypoint").is_null() || !valid(service) || !allowed(s," image command entrypoint networks volumes ports stop_grace_period ") || string(s,"image") == "" { safe = false }
+        let ports = field(s,"ports")
+        for i in 0..ports.len() {
+            let p = (try ports.at(i)).ok() ?? .Null
+            let address = string(p,"host_ip")
+            let resource = string(p,"published")
+            if address != "127.0.0.1" || number(resource) < 1024 || number(resource) > 65535 { safe = false }
+            if resource != "" && resource != "0" {
+                graph.claims.push(Claim { owner: owner.clone(), kind:"port", resource: resource.clone(), address: address.clone(), protocol:string(p,"protocol") })
+            }
+        }
+        let mounts = field(s,"volumes")
+        for i in 0..mounts.len() {
+            let m = (try mounts.at(i)).ok() ?? .Null
+            let source = string(m,"source")
+            let writer = !flag(m,"read_only")
+            if string(m,"type") == "bind" {
+                let path = std.path.normalize(source)
+                if !path.starts_with("/tmp/quayline/") || path != source || !allowed(m," type source target bind read_only ") || !allowed(field(m,"bind")," create_host_path ") { safe = false }
+                graph.claims.push(Claim { owner:owner.clone(), kind:"path", resource:path.clone(), writer })
+            } else if string(m,"type") == "volume" && source != "" {
+                let v = field(volumes,source)
+                let name = string(v,"name")
+                if !name.starts_with("ql") { safe = false }
+                graph.claims.push(Claim { owner:owner.clone(), kind:"volume", resource:name.clone(), writer, external:flag(v,"external"), logical:source.clone() })
+            } else { safe = false }
+        }
+        for key in keys(field(s,"networks")) {
+            let n = field(networks,key)
+            let name = string(n,"name")
+            if !name.starts_with("ql") { safe = false }
+            graph.claims.push(Claim { owner:owner.clone(), kind:"network", resource:name.clone(), external:flag(n,"external"), logical:key.clone() })
+        }
+    }
+    safe
+}
+
+fn overlap(a: Claim,b: Claim) -> bool {
+    if a.protocol != b.protocol { return false }
+    let x = a.address
+    let y = b.address
+    if x == y || x == "" || y == "" { return true }
+    if x.contains(":") != y.contains(":") { return false }
+    x == "0.0.0.0" || y == "0.0.0.0" || x == "::" || y == "::"
+}
+fn compare(a: Claim,b: Claim) -> Option<Edge> {
+    if a.kind != b.kind { return .None }
+    let sev = "risk"
+    let fix = ""
+    let res = a.resource.clone()
+    if a.kind == "path" {
+        if !a.writer || !b.writer { return .None }
+        if a.resource != b.resource {
+            if !a.resource.starts_with("${b.resource}/") && !b.resource.starts_with("${a.resource}/") { return .None }
+            res = "${a.resource} ↔ ${b.resource}"
+        }
+        fix = "Both bind mounts can write. Split the directories or mount one read-only."
+    } else if a.resource != b.resource { return .None }
+    else if a.kind == "port" {
+        if !overlap(a,b) { return .None }
+        sev = "block"
+        let first=if a.address=="" { "any" } else { a.address.clone() }
+        let second=if b.address=="" { "any" } else { b.address.clone() }
+        res = "${a.resource}/${a.protocol} ($first ↔ $second)"
+        fix = "The host bindings overlap. Change the published port on one service."
+    } else if a.kind == "network" {
+        if a.external && b.external { return .None }
+        if !a.external && !b.external && a.logical != b.logical { sev = "block" }
+        fix = "Compose ownership overlaps. Use project-scoped names or mark a provisioned network external on both sides."
+    } else {
+        if !a.writer || !b.writer { return .None }
+        fix = "Two writers share one volume. Split the volume or make one mount read-only."
+    }
+    if a.owner.split("/")[0] == b.owner.split("/")[0] { return .None }
+    .Some(Edge { left:a.owner.clone(), right:b.owner.clone(), kind:a.kind.clone(), resource:res.clone(), severity:sev.clone(), fix:fix.clone() })
+}
+
+fn connect(mut g: Graph) {
+    for i in 0..g.claims.len() {
+        for j in 0..i {
+            if compare(g.claims[j],g.claims[i]) is .Some(edge) { g.edges.push(move edge) }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+Tue Dec 29 19:17:37 UTC 2026
+Mac17,2
+10
+25769803776
+Apple M5
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+ 0:47  up 8 days,  7:49, 1 user, load averages: 6.08 5.55 5.48
+blood 0.0.25 (store vintage #e480e909)
+Docker Compose version 5.1.4
+colima version 0.10.3
+git commit: 00f6c297e92a82c04a4ab507db0a61435650d7e8
+29.5.3 29.5.2
+2 3040784384
+v26.11.1
+1.61.1
+bac498f97ffc33f7ffb2380bd68493de0719f4dd
+rootfs_bytes=920080384 writable_bytes=258048 running=false
+sha256:335c6368b880ecc203236ed89e6e5232e0d6578e8ef5920e4a502390451502bf 257969899
+sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 1911167
+build/quayline 853937 bytes
+/opt/homebrew/bin/docker 27626418 bytes
+/opt/homebrew/bin/docker-compose 27678578 bytes
+12	.lab/stacks
+8	.lab/config
+5d9a77505cff45c92cce9f25990c43adca3f3069980fa1308e47de86a7cf441d  build/quayline
+4d9570e61c39d46f0efc350475d7af1feb803cfb238e31276f4b37f7afe4ef7f  .lab/stacks/qlledger/compose.yaml
+4d9570e61c39d46f0efc350475d7af1feb803cfb238e31276f4b37f7afe4ef7f  .lab/stacks/qlrelay/compose.yaml
+b8053569128b34e2da59f00a2ef43a9aad47748e3a6b539c4093e24f212cb927  .lab/stacks/qlsignal/compose.yaml
+1146716	/Users/USER/.colima/_lima/colima-quay
+1254040	/Users/USER/.colima/_lima/_disks/colima-quay
+4096
+48	/var/lib/docker/volumes/qlrefdata/_data
+28	/var/lib/docker/volumes/qlrefstacks/_data
+84	/var/lib/docker/containers/b8fc831a46017bebbd0da23fa79652501588cf550da45384a74a113a9cc1a57c/b8fc831a46017bebbd0da23fa79652501588cf550da45384a74a113a9cc1a57c-json.log
+Filesystem     1K-blocks    Used Available Use% Mounted on
+/dev/vdb1       12276872 1161096  10470352  10% /var/lib/docker

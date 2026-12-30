@@ -1,0 +1,45 @@
+bcbd84a4158d925cdfeb0a492361baf7e05c424797996408c578e6fa97ba71df
+f1aad648ac2375f91c146cbd62768e482e81820d71029e5ecde154dea0860ba8
+ef92438fcc3af9ffa72f3d6ce9902d8b923aa975b9e7ef0bd6c0db31c23f9f1a
+1e4cf3ea0618b711a1924a91b3202f03377d96edc58d2e50f1f036bfba25feef
+6bef892d8ccbfbeedd66d6f5d114fdbc38241aef2a6429e42b77c97e73404abe
+b6b7b114c6d2640a29a39ceb7eb3af12a3de1cea498e2061f3672d73cee51a4f
+1a1538fd6f69df7e1e6c80b20c63436e14953fbfc3446c79ede223243bf87f34
+f17aa2769e272c1a8b3d41642631ecb1140ff5b01eec52b996de277573c9a023
+8be16338555c47cb05453e85ab1f9c10dfd08460035a9d8ce1943ae25e8ec91c
+b1f8e0f4c362657b9c9fe2ef9d21a9bbbbe2564cf93f620654a29a4ea0916fe4
+ddff3f1fbd60ba9d4986ae1a0b61f554c58d67244c260f3f94df25273af527df
+f7b4ccd7c8dc5b54ee1ea4a9f268592e07b06dbdcf7f001e1c472869210f6cbb
+71308a11b57b03e6ec4c9179364eb06f4feb96eff942c3b12e66cf98afd55879
+4b95b73edc91b66133b8fbcce052198b0e73644a8df12c51909a9eaab32b2cbb
+03333d8204a4d10ac862cbd1529b449d20754e17c8c948d0bdf2588b2964cdc0
+59907176417c0ae73c70cc8d2f7265dd4a171af708faa4001985b8ac7c50464b
+qlhold-control
+qlhold-data
+qlsignal-pulse-1 Exited (137) 46 minutes ago
+ql-reference Exited (0) 46 minutes ago
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          13        2         5.364GB   4.026GB (75%)
+Containers      2         0         262.1kB   262.1kB (100%)
+Local Volumes   13        2         41.67kB   0B (0%)
+Build Cache     0         0         0B        0B
+time="2026-12-30T02:05:48+05:30" level=info msg="stopping colima [profile=quay]"
+time="2026-12-30T02:05:48+05:30" level=info msg="stopping ..." context=docker
+Stopping 'docker.service', but its triggering units are still active:
+docker.socket
+colima-quay
+time="2026-12-30T02:05:49+05:30" level=info msg="stopping ..." context=vm
+time="2026-12-30T02:05:49+05:30" level=info msg="Sending SIGINT to hostagent process 13023"
+time="2026-12-30T02:05:49+05:30" level=info msg="Waiting for the host agent and the driver processes to shut down"
+time="2026-12-30T02:05:49+05:30" level=info msg="[hostagent] Received SIGINT, shutting down the host agent"
+time="2026-12-30T02:05:49+05:30" level=info msg="[hostagent] Shutting down the host agent"
+time="2026-12-30T02:05:49+05:30" level=info msg="[hostagent] Stopping forwarding \"/var/run/docker.sock\" (guest) to \"/Users/USER/.colima/quay/docker.sock\" (host)"
+time="2026-12-30T02:05:49+05:30" level=info msg="[hostagent] Stopping forwarding \"/var/run/containerd/containerd.sock\" (guest) to \"/Users/USER/.colima/quay/containerd.sock\" (host)"
+time="2026-12-30T02:05:49+05:30" level=info msg="[hostagent] Unmounting disk \"colima-quay\""
+time="2026-12-30T02:05:49+05:30" level=info msg="[hostagent] Shutting down VZ"
+time="2026-12-30T02:05:49+05:30" level=info msg="[hostagent] [VZ] - vm state change: stopped"
+time="2026-12-30T02:05:49+05:30" level=info msg="Waiting for the instance to shut down"
+time="2026-12-30T02:05:50+05:30" level=info msg="The instance colima-quay has shut down"
+time="2026-12-30T02:05:50+05:30" level=info msg=done
+quay       Stopped    aarch64    2       3GiB      12GiB    docker     
+desktop-linux

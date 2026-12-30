@@ -1,0 +1,5 @@
+ok: check
+ok listed=0 picked=12 executed=12 passed=12 failed=0 skipped=0 refused=0
+ok: check
+ok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0
+Fixture and report checks passed

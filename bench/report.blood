@@ -1,0 +1,150 @@
+namespace checks
+
+fn percentile(data:Vec<u64>,level:u64) -> u64 {
+    if data.len()==0 {return 0}
+    data[(data.len()*level+99)/100-1]
+}
+fn stats(task:str,a:Vec<u64>,b:Vec<u64>) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let x=a.clone()
+    let y=b.clone()
+    x.sort()
+    y.sort()
+    if x.len()==0 || y.len()==0 || percentile(y,50)==0 { std.sys.Stdio.eprintln("No data for $task"); return }
+    let old=percentile(x,50).to_f64()
+    let new=percentile(y,50).to_f64()
+    std.sys.Stdio.write_out("$task\t${x.len()}\t${y.len()}\t${x[0]}\t${percentile(x,50)}\t${percentile(x,95)}\t${x[x.len()-1]}\t${y[0]}\t${percentile(y,50)}\t${percentile(y,95)}\t${y[y.len()-1]}\t${old/new}\t${100.0*(new/old-1.0)}\t${1000000.0/old}\t${1000000.0/new}\n")?
+}
+fn report() needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let times=std.sys.Fs.read_text("results/times.tsv")?.trim().lines()
+    let guest=std.sys.Fs.read_text("results/guest.tsv")?.trim().lines()
+    std.sys.Stdio.write_out("task\told_n\tnew_n\told_min\told_p50\told_p95\told_max\tnew_min\tnew_p50\tnew_p95\tnew_max\told/new\tchange_pct\told_rate_if_us\tnew_rate_if_us\n")?
+    for task in ["usable","list","open","warm-start","start","status","logs","refresh","repeat","burst","restart","stop","scan"] {
+        let ref=Vec.new<u64>()
+        let current=Vec.new<u64>()
+        for line in times {
+            let parts=line.split("\t")
+            if parts[0].ends_with("0") || parts[1]!=task {continue}
+            if parts[0].starts_with("ref") || parts[0].starts_with("serial") {ref.push(num(parts[4]))} else {current.push(num(parts[4]))}
+        }
+        stats(task,ref,current)?
+    }
+    // Include validation even if it moves from start to first discovery.
+    // Sum active request time, excluding the deliberate 1.1 s pause.
+    let firstRef=Vec.new<u64>()
+    let firstApp=Vec.new<u64>()
+    let elapsed=0u64
+    for row in times {
+        let parts=row.split("\t")
+        let id=parts[0]
+        let op=parts[1]
+        if id.ends_with("0") {continue}
+        if op=="usable" {elapsed=num(parts[4])}
+        if op=="warm-list" || op=="warm-open" || op=="warm-start" {elapsed+=num(parts[4])}
+        if op=="warm-start" {
+            if id.starts_with("ref") {firstRef.push(elapsed)} else {firstApp.push(elapsed)}
+        }
+    }
+    stats("through-first-start",firstRef,firstApp)?
+    // Peak of each individual observed operation. Short operations can
+    // fall between samples. Omit missed windows and report both counts.
+    for op in ["start","restart","stop"] {
+        let reference=Vec.new<u64>()
+        let app=Vec.new<u64>()
+        for line in times {
+            let parts=line.split("\t")
+            let id=parts[0]
+            if id.ends_with("0") || parts[1]!=op {continue}
+            let ref=id.starts_with("ref")
+            let start=num(parts[2])
+            let end=num(parts[3])
+            let high=0u64
+            let rows=if ref {guest.clone()} else {std.sys.Fs.read_text("results/$id.rss")?.trim().lines()}
+            for row in rows {
+                let fields=row.split(if ref {" "} else {"\t"})
+                if fields.len()<3 {continue}
+                let at=num(fields[0])
+                if at>=start && at<=end {high=std.num.max(high,num(fields[2]))}
+            }
+            if high>0 {if ref {reference.push(high)} else {app.push(high)}}
+        }
+        stats("$op-peak_KiB",reference,app)?
+    }
+    let activeRef=Vec.new<u64>()
+    let activeApp=Vec.new<u64>()
+    let guestIdle=Vec.new<u64>()
+    let hostIdle=Vec.new<u64>()
+    let guestPeak=Vec.new<u64>()
+    let hostPeak=Vec.new<u64>()
+    let vmApp=Vec.new<u64>()
+    let vmRef=Vec.new<u64>()
+    let wrapperApp=Vec.new<u64>()
+    let wrapperRef=Vec.new<u64>()
+    let pooled=Vec.new<u64>()
+    let serial=Vec.new<u64>()
+    for line in times {
+        let parts=line.split("\t")
+        let id=parts[0]
+        if id.ends_with("0") || (parts[1]!="idle" && parts[1]!="attached" && parts[1]!="scan" && parts[1]!="usable") {continue}
+        let ref=id.starts_with("ref")
+        let samples=std.sys.Fs.read_text("results/$id.rss")?.trim().lines()
+        let start=num(parts[2])
+        let end=num(parts[3])
+        let peak=0u64
+        let last=0u64
+        for s in samples {
+            let f=s.split("\t")
+            if f.len()!=4 {continue}
+            let t=num(f[0])
+            let rss=num(f[2])
+            last=t
+            peak=std.num.max(peak,rss)
+            if parts[1]=="attached" && !ref && t>=start && t<=end { activeApp.push(rss) }
+            if parts[1]=="idle" && t>=start && t<=end {
+                if ref { wrapperRef.push(num(f[3])) } else { wrapperApp.push(num(f[3]));hostIdle.push(rss) }
+            }
+        }
+        if parts[1]=="scan" {
+            if id.starts_with("pool") {pooled.push(peak)} else {serial.push(peak)}
+            continue
+        }
+        if parts[1]=="usable" && !ref {hostPeak.push(peak)}
+        let maxGuest=0u64
+        for s in guest {
+            let f=s.split(" ")
+            if f.len()!=6 {continue}
+            let t=num(f[0])
+            if t<start || t>last {continue}
+            if ref {maxGuest=std.num.max(maxGuest,num(f[2]))}
+            if parts[1]=="attached" && ref && t<=end {activeRef.push(num(f[2]))}
+            if parts[1]=="idle" && t<=end {
+                if ref {guestIdle.push(num(f[2]));vmRef.push(num(f[5]))} else {vmApp.push(num(f[5]))}
+            }
+        }
+        if parts[1]=="usable" && ref {guestPeak.push(maxGuest)}
+    }
+    stats("attached_KiB",activeRef,activeApp)?
+    stats("idle_KiB",guestIdle,hostIdle)?
+    stats("peak_KiB",guestPeak,hostPeak)?
+    stats("guestUsed_KiB",vmRef,vmApp)?
+    stats("vmHost_KiB",wrapperRef,wrapperApp)?
+    stats("scanPeak_KiB",serial,pooled)?
+    let old=Vec.new<u64>()
+    let new=Vec.new<u64>()
+    for k in ["ref","app"] {
+        if std.sys.Fs.exists("results/browser-$k.rss")? {
+            for s in std.sys.Fs.read_text("results/browser-$k.rss")?.trim().lines() {
+                let f=s.split("\t")
+                if f.len()==4 && num(f[2])>0 {
+                    if k=="ref" {old.push(num(f[2]))} else {new.push(num(f[2]))}
+                }
+            }
+        }
+    }
+    stats("browser_KiB",old,new)?
+}
+
+test "paired summaries use nearest rank including the maximum for twelve observations" {
+    let sorted:Vec<u64>=[1,2,3,4,5,6,7,8,9,10,11,12]
+    assert percentile(sorted,50)==6
+    assert percentile(sorted,95)==12
+}

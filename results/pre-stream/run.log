@@ -1,0 +1,13 @@
+ 0:27  up 8 days,  7:29, 1 user, load averages: 4.83 4.31 5.71
+sh: 14: cannot open /proc/40676/statm: No such file
+sh: 14: cannot open /proc/45650/statm: No such file
+cat: /sys/fs/cgroup/docker/b8fc831a46017bebbd0da23fa79652501588cf550da45384a74a113a9cc1a57c/memory.current: No such file or directory
+cat: /sys/fs/cgroup/docker/b8fc831a46017bebbd0da23fa79652501588cf550da45384a74a113a9cc1a57c/cgroup.procs: No such file or directory
+ Container qlsignal-pulse-1 Starting 
+ Container qlsignal-pulse-1 Started 
+ql-reference
+Dockge project page Dockge - 127.0.0.1:49372
+ql-reference
+bench/footprint.sh: line 4: 55429 Terminated: 15          build/quayline serve .lab/stacks > .lab/link
+ Container qlsignal-pulse-1 Stopping 
+ Container qlsignal-pulse-1 Stopped 

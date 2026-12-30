@@ -1,0 +1,118 @@
+namespace quayline
+
+fn screen() -> str {
+r###"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quayline · Local Compose</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif;background:#f5f7fa;color:#192c42;display:grid;grid-template-columns:238px minmax(0,1fr);min-height:100vh}
+aside{background:#162e48;color:#e3edf7;padding:27px 16px}header,footer,.row,.pair,.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.brand{font-size:24px;letter-spacing:-1px;font-weight:680;padding:0 9px 30px}
+svg{width:33px}button,input,textarea{font:inherit;color:inherit}button,input{border:1px solid #c4cfdb;border-radius:7px;padding:8px 14px;background:white}button{font-weight:550;cursor:pointer;font-size:14px}button:hover{border-color:#3f6290;background:#ecf3fc}button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid #ff9a4b;outline-offset:2px}
+aside button{background:transparent;display:block;color:inherit;text-align:left;width:100%;border:0;margin-bottom:4px;overflow-wrap:anywhere}aside button:hover,aside button[aria-current=true]{background:#2a4866;color:white}aside button span{font-size:18px;margin-right:6px;color:#a9c7e4}
+#add{background:#ffad68;color:#132942;text-align:center;padding:10px}#add:hover{background:#ffc596}#atlas{margin:15px 0}
+aside label{display:block;font-size:13px;color:#bad1e6;border-top:1px solid #3e536a;padding:20px 12px 8px}
+main{padding:0 clamp(18px,4vw,64px) 48px;max-width:1550px;width:100%;margin:0 auto}
+header{min-height:73px;border-bottom:1px solid #d7e0ea;justify-content:space-between;color:#46617d}
+code,textarea,pre,.engine{font:13px/1.7 ui-monospace,Menlo,monospace}
+.engine:before,.running:before{content:"";display:inline-block;width:8px;height:8px;border-radius:100%;background:#1ca885;margin-right:7px}
+h1,h2,p{margin:0}h1{font-size:32px;letter-spacing:-1px;overflow-wrap:anywhere}h2{font-size:17px;letter-spacing:-.3px}
+.title{justify-content:space-between;margin:23px 0 14px}.primary{background:#155fa4;border-color:#155fa4;color:white}.primary:hover{background:#124d84}
+#notice{font-size:14px;color:#286755;margin:12px 0;min-height:22px}.failure,#notice.failure,.block{color:#ad351e}
+section,article{border:1px solid #d6dfe8;border-radius:10px;background:white;overflow:hidden}
+section>.row,footer{padding:13px 18px;justify-content:space-between}table{border-collapse:collapse;text-align:left;width:100%;font-size:14px}td,th{border-top:1px solid #e1e7ef;padding:12px 18px}th{font-weight:500;color:#5c7084;font-size:13px;background:#f7f9fc}td{overflow-wrap:anywhere}.running{color:#057859}
+.grid{display:grid;grid-template-columns:1.15fr 1fr;gap:18px;margin-top:20px}.grid section{min-width:0;display:flex;flex-direction:column}
+textarea,pre{margin:0;width:100%;padding:16px 18px;white-space:pre;overflow:auto;border:0;border-top:1px solid #d6dfe8;flex:1;min-height:305px;tab-size:2;resize:vertical}textarea{white-space:pre-wrap;overflow-wrap:anywhere}textarea:focus{outline-offset:-3px}
+pre{background:#13283b;color:#cce9ef;height:340px;max-height:430px}footer{border-top:1px solid #d6dfe8;font-size:13px;color:#62748a}
+#logs label{font-size:13px}input{min-width:0;max-width:100%}
+#graph{margin:25px 0}#graph h2{font-size:25px}article{padding:22px 24px;margin-top:16px}article code{margin-left:10px;overflow-wrap:anywhere}small{background:#fbe7db;border-radius:5px;padding:3px 8px;margin-right:6px;font-weight:600}.risk{color:#8d5000;background:#fff1cd}.pair{margin:18px 0;gap:0;flex-wrap:nowrap}.pair i{height:2px;background:#728ba4;flex:1;max-width:110px;min-width:12px}.pair button{overflow-wrap:anywhere;background:#edf4fb;color:#144e84}article p{color:#52647c}
+[hidden]{display:none!important}
+@media(max-width:960px){body{grid-template-columns:190px minmax(0,1fr)}.grid{grid-template-columns:1fr}.brand{font-size:21px}}
+@media(max-width:680px){body{display:block}aside{padding:12px}.brand{padding:0 5px 10px}aside label{display:none}aside button,#add,#atlas{display:inline-block;width:auto;margin:2px}#projects{display:flex;overflow:auto}#projects button{flex:none}header{min-height:56px}.title{margin:16px 0}h1{font-size:26px}button{padding:8px 10px}article{padding:14px}td,th{padding:9px}}
+</style></head>
+<body>
+<aside><div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="#ffad68" stroke-width="4"><path d="M30 17a13 13 0 1 0-13 13h17M12 17h10l7 7H17"/></svg>Quayline</div>
+<button id="add">＋ New project</button><button id="atlas">⇄　Preflight</button>
+<label>Projects</label><nav id="projects"></nav></aside>
+<main><header><span class="engine">colima-quay</span><button id="refresh">↻ Refresh</button></header>
+<p role="status" id="notice"></p>
+<div id="graph" hidden></div>
+<div id="work" hidden>
+<div class="row title"><h1 id="heading"></h1><input id="name" placeholder="ql-project" aria-label="Project name" autocomplete="off">
+<div id="controls" class="row"><button data-op="start" class="primary">▷ Start</button><button data-op="stop">Stop</button><button data-op="restart">Restart</button><button data-op="update">Pull &amp; update</button></div></div>
+<section id="services"><div class="row"><h2>Services</h2><span id="time"></span></div><div style="overflow:auto"><table><thead><tr><th>Service</th><th>State</th><th>Image</th><th>Ports</th></tr></thead><tbody></tbody></table></div></section>
+<div class="grid"><section><div class="row"><h2>compose.yaml</h2><code id="dirty"></code></div>
+<textarea id="source" spellcheck="false" aria-label="Compose YAML" autocomplete="off"></textarea>
+<footer><button data-op="validate">Validate</button><button class="primary" data-op="save">Save file</button></footer></section>
+<section id="logs"><div class="row"><h2>Combined logs</h2><label><input type="checkbox" id="follow" checked> Follow</label></div><pre></pre><footer>Last 100 lines per service · 3 s refresh</footer></section>
+</div></div></main>
+<script>
+const $=s=>document.querySelector(s),token=location.hash.slice(1)
+let current='',revision='',original='',busy=false,view='',pending=false
+const note=(s,bad=false)=>{let n=$('#notice');n.textContent=s;n.className=bad?'failure':''}
+const dirty=()=>$('#source').value!==original
+const clear=()=>!dirty()||confirm('Discard unsaved edits?')
+async function api(action,name=current,text='',confirm=''){
+ const r=await fetch('/api',{method:'POST',headers:{'X-Quay':token,'Content-Type':'application/json'},body:JSON.stringify({action,name,text,revision,confirm})})
+ if(!r.ok)throw Error('Open the private link printed by Quayline.')
+ const a=await r.json()
+ if(!a.ok)throw Error(a.message)
+ return a
+}
+async function task(fn){
+ if(busy)return
+ busy=true;note('Working…')
+ document.querySelectorAll('button').forEach(b=>b.disabled=true)
+ document.querySelector('main').inert=true;document.querySelector('aside').inert=true;try{await fn()}catch(e){note(e.message,true)}finally{document.querySelector('main').inert=false;document.querySelector('aside').inert=false;busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false)}
+}
+async function list(){const a=await api('list');$('#projects').innerHTML=a.html;document.querySelectorAll('#projects button').forEach(b=>b.disabled=busy);return a.names}
+async function poll(force=false){
+ if(!current||view!=='project'||pending||(!force&&busy))return
+ const id=current;pending=true
+ try{
+ const s=await api('status',id)
+ if(current!==id)return
+ $('tbody').innerHTML=s.html;$('#time').textContent=new Date().toLocaleTimeString()
+ if(force||$('#follow').checked){
+ const l=await api('logs',id)
+ if(current===id){$('pre').textContent=l.text||'No log output yet.';$('pre').scrollTop=$('pre').scrollHeight}
+ }
+ }catch(e){note(e.message,true)}finally{pending=false}
+}
+function mark(){document.querySelectorAll('[data-stack],#atlas').forEach(b=>b.setAttribute('aria-current',view==='graph'?b.id==='atlas':b.dataset.stack===current))}
+async function load(id){
+ const a=id?await api('open',id):{revision:'',text:'services:\n  worker:\n    image: busybox:1.37\n    command: sh -c "while true; do echo ready; sleep 2; done"\n    stop_grace_period: 1s\n'}
+ current=id;revision=a.revision;original=a.text;view='project'
+ $('#work').hidden=false;$('#graph').hidden=true;$('#heading').textContent=id||'New project'
+ $('#name').hidden=!!id;$('#name').value=id
+ for(const s of ['#services','#logs','#controls'])$(s).hidden=!id
+ $('#source').value=original;$('#dirty').textContent='';$('pre').textContent='';$('tbody').innerHTML=''
+ mark();note(id?'':'Use a name starting with ql. Keep secrets out of test projects.');await poll(true)
+}
+async function graph(){const g=await api('graph');view='graph';current='';original=$('#source').value;$('#work').hidden=true;$('#graph').hidden=false;$('#graph').innerHTML=g.html;mark();note('Conflicts prevent start, restart and update. Select a service to edit its project.')}
+document.onclick=e=>{
+ const el=e.target.closest('button');if(!el||busy)return
+ const op=el.dataset.op
+ if(!op&&!clear())return
+ if(!op)return task(async()=>{
+ if(el.id==='atlas')return graph()
+ if(el.id==='refresh'){await list();return view==='graph'?graph():load(current)}
+ return load(el.dataset.stack||'')
+ })
+ const id=current||$('#name').value
+ if(op!=='save'&&op!=='validate'&&dirty())return note('Save or discard edits first.',true)
+ if(op!=='validate'&&!confirm(op+' · '+id+' on colima-quay?'+(op==='update'?' Pull images and apply the saved file.':'')))return
+ task(async()=>{
+ const a=await api(op,id,['validate','save'].includes(op)?$('#source').value:'',id)
+ if(op==='save'){await list();await load(id)}
+ else if(op!=='validate'){await poll(true);await list();mark()}
+ note(a.message)
+ })
+}
+$('#source').oninput=()=>$('#dirty').textContent=dirty()?'Unsaved':''
+window.onbeforeunload=e=>{if(dirty()){e.preventDefault();e.returnValue=true}}
+setInterval(()=>{if(!document.hidden)poll()},3000)
+task(async()=>{const names=await list();await load(names[0]||'')})
+</script></body></html>"###
+}

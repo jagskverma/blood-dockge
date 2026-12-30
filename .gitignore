@@ -1,0 +1,10 @@
+.lab/
+.c/
+.blood*/
+build/
+*.dSYM/
+
+.DS_Store
+__pycache__/
+*.pyc
+.blood/

@@ -1,0 +1,12 @@
+validation passed
+start complete
+conflict
+restart complete
+update complete
+stop complete
+disabled
+rejected
+Saved
+Saved
+file changed
+PASS UI, persistence, stale save, origin, token, path, secret, bind and confirmation checks qlui71545717

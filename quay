@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+umask 077
+. ./lab-env
+mkdir -p .lab/cache .lab/config build
+if [ ! -f "$DOCKER_CONFIG/config.json" ]; then
+    printf '%s\n' '{"cliPluginsExtraDirs":["/opt/homebrew/lib/docker/cli-plugins"]}' >"$DOCKER_CONFIG/config.json"
+fi
+case "$1" in
+  build)
+    (cd engine && blood check && blood test --engine native && blood build --release -o ../build/quayline)
+    ;;
+  harness)
+    (cd bench && blood check && blood build --release -o ../build/checks)
+    ;;
+  init)
+    if test -e "$HOME/.colima/quay" || test -e .lab/engine-id; then
+        echo "Reserved profile or pin already exists. Refusing to adopt a VM." >&2
+        exit 2
+    fi
+    colima start quay --activate=false --ssh-config=false --mount none --cpu 2 --memory 3 --disk 12 --vm-type vz
+    test "$(docker --context colima-quay info --format '{{.Name}} {{.Containers}}')" = "colima-quay 0"
+    docker --context colima-quay info --format '{{.ID}}' >.lab/engine-id
+    ;;
+  resume)
+    test -s .lab/engine-id
+    colima start quay --activate=false --ssh-config=false --mount none
+    test "$(docker --context colima-quay info --format '{{.ID}}')" = "$(cat .lab/engine-id)"
+    ;;
+  serve)
+    mkdir -p .lab/projects
+    exec build/quayline serve .lab/projects
+    ;;
+  demo)
+    exec build/quayline serve .lab/stacks
+    ;;
+  scan)
+    exec build/quayline scan "$2"
+    ;;
+  *) echo 'Use build, harness, init, resume, serve, demo or scan DIR' >&2; exit 2;;
+esac

@@ -1,0 +1,63 @@
+namespace checks
+
+fn text(v:std.json.Value,key:str) -> str {
+    let .Ok(x)=try v.get(key) else {return ""}
+    x.as_str() ?? ""
+}
+fn verify() -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let rows=std.sys.Fs.read_text("results/launch.tsv")?.trim().lines()
+    if rows.len()!=100 { return 2 }
+    let truth=Set.new<str>()
+    let blockers=Set.new<str>()
+    let names=Vec.new<str>()
+    let kinds=["port","path","volume","network"]
+    for i in 0..100 {
+        let parts=rows[i].split("\t")
+        let group=i/10
+        let name="qlcase$i"
+        let n=i%10
+        if parts.len()!=4 || parts[0]!=std.json.encode(name) { return 3 }
+        let .Ok(inspect)=try std.json.decode<str>(parts[3]) else {return 4}
+        if n==1 || n==7 {
+            if parts[1]!="false" { return 5 }
+            if n==1 && (!parts[2].contains("127.0.0.1:${48100+group}") || !parts[2].contains("already allocated")) { return 6 }
+            if n==7 && (!parts[2].contains("qllane$group") || !parts[2].contains("incorrect label")) { return 7 }
+        } else if parts[1]!="true" || !inspect.starts_with("true ") { return 8 }
+        if n==0 && !inspect.contains("\"HostPort\":\"${48100+group}\"") { return 9 }
+        if (n==2 || n==3) && (!inspect.contains("/tmp/quayline/group$group\"") || !inspect.contains("\"RW\":true")) { return 10 }
+        if (n==4 || n==5) && (!inspect.contains("\"Name\":\"qlcache$group\"") || !inspect.contains("\"RW\":true")) { return 11 }
+        if n==6 && !inspect.contains("\"qllane$group\"") {return 12}
+        if n>=8 && (!inspect.contains("\"qlshared\":") || !inspect.contains("/tmp/quayline/read$group\"") || !inspect.contains("\"Name\":\"qlshared\"") || inspect.contains("\"RW\":true")) {return 13}
+        if n<8 && n%2==1 {
+            let key="${kinds[n/2]} qlcase${i-1}/pulse $name/pulse"
+            let _=truth.insert(key.clone())
+            if n==1 || n==7 { let _=blockers.insert(key.clone()) }
+        }
+        names.push(name.clone())
+    }
+    let .Ok(g)=try std.json.Value.parse(std.sys.Fs.read_text("results/graph.json")?) else {return 14}
+    let .Ok(edges)=try g.get("edges") else {return 15}
+    let seen=Set.new<str>()
+    let hits=0u64
+    let hard=0u64
+    let correct=0u64
+    for i in 0..edges.len() {
+        let .Ok(e)=try edges.at(i) else {return 16}
+        let a=text(e,"left")
+        let b=text(e,"right")
+        let k=text(e,"kind")
+        let key=if a<b { "$k $a $b" } else { "$k $b $a" }
+        let fresh=seen.insert(key.clone())
+        if fresh && truth.contains(key) { hits+=1 }
+        if text(e,"severity")=="block" {
+            hard+=1
+            if fresh && blockers.contains(key) { correct+=1 }
+        }
+    }
+    std.sys.Stdio.write_out("target\tTP\tFP\tFN\tprecision\trecall\n")?
+    for line in [("resource",hits,edges.len(),truth.len()),("launch",correct,hard,blockers.len())] {
+        if line.2==0 {return 17}
+        std.sys.Stdio.write_out("${line.0}\t${line.1}\t${line.2-line.1}\t${line.3-line.1}\t${line.1.to_f64()/line.2.to_f64()}\t${line.1.to_f64()/line.3.to_f64()}\n")?
+    }
+    if hits==40 && correct==20 && hard==20 && edges.len()==40 { 0 } else { 18 }
+}

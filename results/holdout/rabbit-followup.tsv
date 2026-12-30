@@ -1,0 +1,5 @@
+delay_s	initial_ping	state_at_9s	final_ping	prelaunch_error	image
+0	failed	exited/1	failed	yes	sha256:af3a0072cf55bac9745554d5655efd2fe88ee796757977040f09b85f5f2bbf62
+6	ok	running/0	ok	no	sha256:af3a0072cf55bac9745554d5655efd2fe88ee796757977040f09b85f5f2bbf62
+6	ok	running/0	ok	no	sha256:af3a0072cf55bac9745554d5655efd2fe88ee796757977040f09b85f5f2bbf62
+0	failed	exited/1	failed	yes	sha256:af3a0072cf55bac9745554d5655efd2fe88ee796757977040f09b85f5f2bbf62

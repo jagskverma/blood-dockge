@@ -1,0 +1,13 @@
+ 0:43  up 8 days,  7:46, 1 user, load averages: 4.32 5.27 5.42
+sh: 14: cannot open /proc/10275/statm: No such file
+sh: 14: cannot open /proc/28855/statm: No such file
+sh: 14: cannot open /proc/29436/statm: No such file
+sh: 14: cannot open /proc/41505/statm: No such file
+ Container qlsignal-pulse-1 Starting 
+ Container qlsignal-pulse-1 Started 
+ql-reference
+Dockge project page Dockge - 127.0.0.1:49372
+ql-reference
+bench/footprint.sh: line 4: 96819 Terminated: 15          build/quayline serve .lab/stacks > .lab/link
+ Container qlsignal-pulse-1 Stopping 
+ Container qlsignal-pulse-1 Stopped 
